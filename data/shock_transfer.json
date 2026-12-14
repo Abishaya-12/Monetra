@@ -1,0 +1,8 @@
+[
+  {
+    "transaction_id": "e5ef047e-3d11-5d40-ae55-ad41022f3b54",
+    "subject": "Account activity alert: debit",
+    "body": "A debit of INR 31,078 was recorded for new receiver at 2026-01-05T02:17:00+00:00. Account ending in 1234. Reference: e5ef047e-3d11-5d40-ae55-ad41022f3b54.",
+    "timestamp": "2026-01-05T02:17:00+00:00"
+  }
+]
