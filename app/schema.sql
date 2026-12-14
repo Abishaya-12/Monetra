@@ -1,6 +1,11 @@
 CREATE TABLE IF NOT EXISTS demo_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scenario TEXT NOT NULL,
+    risk_threshold REAL NOT NULL DEFAULT 0.8
+        CHECK (risk_threshold BETWEEN 0 AND 1),
+    precision REAL,
+    recall REAL,
+    detection_delay REAL,
     status TEXT NOT NULL DEFAULT 'running'
         CHECK (status IN ('running', 'completed', 'failed')),
     started_at TEXT NOT NULL,
@@ -35,4 +40,14 @@ CREATE TABLE IF NOT EXISTS contacts (
     telegram_chat_id TEXT NOT NULL UNIQUE,
     priority INTEGER NOT NULL DEFAULT 1 CHECK (priority > 0),
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS gmail_processed_messages (
+    message_id TEXT PRIMARY KEY,
+    processed_at TEXT NOT NULL
 );

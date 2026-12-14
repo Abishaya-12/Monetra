@@ -11,8 +11,10 @@ from unittest.mock import Mock, patch
 from app import create_app
 from app.alerts import (
     AlertDispatcher,
+    LogVoiceProvider,
     Notifier,
     TelegramNotifier,
+    TwilioVoiceProvider,
     update_alert_status,
 )
 from app.detector import Detection
@@ -93,7 +95,7 @@ class AlertTests(unittest.TestCase):
             self.database_path,
             notifier=notifier,
             response_timeout_seconds=0,
-            voice_escalation=voice,
+            voice_provider=voice,
         )
         transaction = {
             "amount": 100,
@@ -127,6 +129,83 @@ class AlertTests(unittest.TestCase):
                 "SELECT status FROM alerts WHERE id = ?", (alert_id,)
             ).fetchone()[0]
         self.assertEqual(status, "escalated")
+
+    def test_alert_escalates_at_twenty_seconds_using_a_mock_clock(self):
+        transaction_id = self._create_transaction_and_contacts()
+        clock = Mock()
+        clock.return_value = 100.0
+        voice = Mock()
+        timers = []
+
+        class FakeTimer:
+            def __init__(self, _interval, function, args):
+                self.function = function
+                self.args = args
+                self.daemon = False
+
+            def start(self):
+                timers.append(self)
+
+            def fire(self):
+                self.function(*self.args)
+
+        dispatcher = AlertDispatcher(
+            self.database_path,
+            notifier=_RecordingNotifier(),
+            response_timeout_seconds=20,
+            voice_provider=voice,
+            clock=clock,
+        )
+        with closing(sqlite3.connect(self.database_path)) as database:
+            with patch("app.alerts.Timer", FakeTimer):
+                alert_id = dispatcher.dispatch(
+                    database,
+                    transaction_id,
+                    {"amount": 100, "direction": "debit", "receiver": "Shop"},
+                    Detection(0.9, "Unusual transaction pattern", True),
+                )
+                clock.return_value = 119.0
+                timers[0].fire()
+                status = database.execute(
+                    "SELECT status FROM alerts WHERE id = ?", (alert_id,)
+                ).fetchone()[0]
+                self.assertEqual(status, "pending")
+                clock.return_value = 120.0
+                timers[1].fire()
+
+        with closing(sqlite3.connect(self.database_path)) as database:
+            status = database.execute(
+                "SELECT status FROM alerts WHERE id = ?", (alert_id,)
+            ).fetchone()[0]
+        self.assertEqual(status, "escalated")
+        voice.escalate.assert_called_once()
+
+    def test_voice_provider_configuration_defaults_to_log_and_accepts_twilio(self):
+        self.assertIsInstance(
+            create_app(
+                {
+                    "TESTING": True,
+                    "DATABASE": self.database_path,
+                    "VOICE_PROVIDER": "log",
+                }
+            ).extensions["replay_manager"].alert_dispatcher.voice_provider,
+            LogVoiceProvider,
+        )
+        provider = TwilioVoiceProvider("AC123", "secret", "+10000000000", "+10000000001")
+        with patch("app.alerts.urlopen") as urlopen_mock:
+            class FakeResponse:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return None
+
+                def read(self):
+                    return b'{"sid": "CA123"}'
+
+            urlopen_mock.return_value = FakeResponse()
+            provider.escalate("Unanswered alert", None)
+        self.assertEqual(urlopen_mock.call_count, 1)
 
     def test_telegram_message_includes_callback_buttons(self):
         class FakeResponse:

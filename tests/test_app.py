@@ -16,9 +16,8 @@ class AppTests(unittest.TestCase):
             app = create_app({"TESTING": True, "DATABASE": str(database_path)})
 
             home_response = app.test_client().get("/")
-            self.assertEqual(home_response.status_code, 200)
-            self.assertIn(b"Monetra", home_response.data)
-            self.assertIn(b"/health", home_response.data)
+            self.assertEqual(home_response.status_code, 302)
+            self.assertEqual(home_response.headers["Location"], "/onboarding/1")
 
             response = app.test_client().get("/health")
 
@@ -32,7 +31,9 @@ class AppTests(unittest.TestCase):
                         "SELECT name FROM sqlite_master WHERE type = 'table'"
                     )
                 }
-            self.assertTrue({"transactions", "alerts", "contacts"} <= tables)
+            self.assertTrue(
+                {"transactions", "alerts", "contacts", "app_settings"} <= tables
+            )
 
 
 if __name__ == "__main__":

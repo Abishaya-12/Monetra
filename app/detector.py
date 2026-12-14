@@ -6,6 +6,7 @@ from typing import Literal, Mapping, Sequence
 
 from sklearn.ensemble import IsolationForest
 
+from .config import DEFAULT_RISK_THRESHOLD
 from .features import FeatureRow
 
 MODEL_FEATURES = (
@@ -37,7 +38,7 @@ class NormalHistoryDetector:
         self,
         contamination: float | Literal["auto"] = "auto",
         random_state: int = 42,
-        risk_threshold: float = 0.8,
+        risk_threshold: float = DEFAULT_RISK_THRESHOLD,
     ) -> None:
         if not 0 < risk_threshold <= 1:
             raise ValueError("risk_threshold must be between 0 and 1")
@@ -128,4 +129,13 @@ def rule_baseline(
         risk_score=0.0,
         reason="No baseline rule triggered",
         flagged=False,
+    )
+
+
+def combine_detections(model_result: Detection, rule_result: Detection) -> Detection:
+    """Combine the Isolation Forest and rule guard using the more cautious result."""
+    return Detection(
+        risk_score=max(model_result.risk_score, rule_result.risk_score),
+        reason=rule_result.reason if rule_result.flagged else model_result.reason,
+        flagged=model_result.flagged or rule_result.flagged,
     )

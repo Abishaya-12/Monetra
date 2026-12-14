@@ -8,12 +8,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
-from app.detector import NormalHistoryDetector, rule_baseline
+from app.detector import (
+    Detection,
+    NormalHistoryDetector,
+    combine_detections,
+    rule_baseline,
+)
 from app.features import FeatureRow, build_features
 from app.parser import parse_email
+from data.generate import SCENARIOS
 
 DATA_DIR = Path(__file__).with_name("data")
 NORMAL_TRAIN_FRACTION = 0.7
+RISK_THRESHOLDS = (0.6, 0.7, 0.8)
 
 
 @dataclass(frozen=True)
@@ -37,9 +44,10 @@ def _load_scenarios() -> dict[str, list[tuple[dict[str, object], bool]]]:
         }
 
     scenarios: dict[str, list[tuple[dict[str, object], bool]]] = {}
-    for path in sorted(DATA_DIR.glob("*.json")):
-        if path.stem not in ("normal_week", "slow_drain", "shock_transfer"):
-            continue
+    for scenario in SCENARIOS:
+        path = DATA_DIR / f"{scenario}.json"
+        if not path.is_file():
+            raise RuntimeError(f"Generate the {scenario} scenario before evaluation")
         emails = json.loads(path.read_text(encoding="utf-8"))
         rows = []
         for email in emails:
@@ -60,10 +68,7 @@ def _load_scenarios() -> dict[str, list[tuple[dict[str, object], bool]]]:
                 )
             )
         rows.sort(key=lambda item: str(item[0]["timestamp"]))
-        scenarios[path.stem] = rows
-    required = ("normal_week", "slow_drain", "shock_transfer")
-    if not all(name in scenarios for name in required):
-        raise RuntimeError("Generate all three synthetic scenarios before evaluation")
+        scenarios[scenario] = rows
     return scenarios
 
 
@@ -122,8 +127,37 @@ def _detection_delays(
     return delays, average_delay
 
 
-def evaluate_scenarios() -> list[EvaluationMetrics]:
-    """Return model and baseline metrics for the bundled scenarios."""
+def _build_metrics(
+    name: str,
+    test_rows: list[tuple[FeatureRow, bool]],
+    results: list[Detection],
+) -> EvaluationMetrics:
+    """Calculate summary and delay metrics for one detector."""
+    flagged = [result.flagged for result in results]
+    tp, _fp, fn, false_alarms = _evaluate_predictions(test_rows, flagged)
+    precision, recall = _metrics(tp, _fp, fn)
+    delays, average_delay = _detection_delays(test_rows, flagged)
+    return EvaluationMetrics(
+        name=name,
+        precision=precision,
+        recall=recall,
+        false_alarms=false_alarms,
+        mean_detection_delay=average_delay,
+        scenario_delays=delays,
+    )
+
+
+def _f1_score(precision: float, recall: float) -> float:
+    """Return the harmonic mean of precision and recall."""
+    return (
+        2 * precision * recall / (precision + recall)
+        if precision + recall
+        else 0.0
+    )
+
+
+def _evaluate_thresholds() -> tuple[float, dict[float, list[EvaluationMetrics]]]:
+    """Evaluate every requested model threshold and select by hybrid F1."""
     scenarios = _load_scenarios()
     normal_rows = scenarios["normal_week"]
     if len(normal_rows) < 2:
@@ -136,7 +170,6 @@ def evaluate_scenarios() -> list[EvaluationMetrics]:
     held_out_normal = normal_rows[split:]
     training_features = build_features(training)
 
-    detector = NormalHistoryDetector().fit(training_features)
     test_rows: list[tuple[FeatureRow, bool]] = []
     for scenario, rows in scenarios.items():
         source = held_out_normal if scenario == "normal_week" else rows
@@ -148,46 +181,74 @@ def evaluate_scenarios() -> list[EvaluationMetrics]:
             feature["_datetime"] = _parse_datetime(str(feature["timestamp"]))
             test_rows.append((feature, is_fraud))
 
-    model_results = [detector.score(features) for features, _ in test_rows]
     baseline_results = [rule_baseline(features) for features, _ in test_rows]
-    metrics: list[EvaluationMetrics] = []
-    for name, results in (
-        ("Isolation Forest", model_results),
-        ("Rule baseline", baseline_results),
-    ):
-        tp, fp, fn, false_alarms = _evaluate_predictions(
-            test_rows, (result.flagged for result in results)
+    threshold_metrics: dict[float, list[EvaluationMetrics]] = {}
+    for threshold in RISK_THRESHOLDS:
+        detector = NormalHistoryDetector(risk_threshold=threshold).fit(
+            training_features
         )
-        precision, recall = _metrics(tp, fp, fn)
-        delays, average_delay = _detection_delays(
-            test_rows, [result.flagged for result in results]
-        )
-        metrics.append(
-            EvaluationMetrics(
-                name=name,
-                precision=precision,
-                recall=recall,
-                false_alarms=false_alarms,
-                mean_detection_delay=average_delay,
-                scenario_delays=delays,
-            )
-        )
-    return metrics
+        model_results = [detector.score(features) for features, _ in test_rows]
+        hybrid_results = [
+            combine_detections(model, rules)
+            for model, rules in zip(model_results, baseline_results)
+        ]
+        threshold_metrics[threshold] = [
+            _build_metrics("Isolation Forest", test_rows, model_results),
+            _build_metrics("Rules", test_rows, baseline_results),
+            _build_metrics("Hybrid", test_rows, hybrid_results),
+        ]
+
+    best_threshold = max(
+        RISK_THRESHOLDS,
+        key=lambda threshold: (
+            _f1_score(
+                threshold_metrics[threshold][2].precision,
+                threshold_metrics[threshold][2].recall,
+            ),
+            -threshold_metrics[threshold][2].false_alarms,
+            -(
+                threshold_metrics[threshold][2].mean_detection_delay
+                if threshold_metrics[threshold][2].mean_detection_delay is not None
+                else float("inf")
+            ),
+            -threshold,
+        ),
+    )
+    return best_threshold, threshold_metrics
+
+
+def evaluate_scenarios() -> list[EvaluationMetrics]:
+    """Return detector metrics at the threshold with the best hybrid F1."""
+    best_threshold, results = _evaluate_thresholds()
+    return results[best_threshold]
 
 
 def run_evaluation() -> None:
-    """Train on normal history and print model/baseline test metrics."""
-    for result in evaluate_scenarios():
+    """Print threshold tuning and side-by-side detector metrics."""
+    best_threshold, threshold_results = _evaluate_thresholds()
+    print("Risk threshold selection (highest hybrid F1):")
+    for threshold in RISK_THRESHOLDS:
+        hybrid = threshold_results[threshold][2]
         print(
-            f"{result.name}: precision={result.precision:.3f}, "
-            f"recall={result.recall:.3f}, false alarms={result.false_alarms}"
+            f"  {threshold:.1f}: hybrid F1="
+            f"{_f1_score(hybrid.precision, hybrid.recall):.3f}, "
+            f"false alarms={hybrid.false_alarms}"
         )
+    print(f"Selected Isolation Forest risk_threshold: {best_threshold:.1f}")
+    print(
+        f"\n{'Detector':<20} {'Precision':>9} {'Recall':>8} "
+        f"{'False alarms':>12} {'Mean delay':>12}"
+    )
+    for result in threshold_results[best_threshold]:
         delay_text = (
-            f"{result.mean_detection_delay:.1f} minutes"
+            f"{result.mean_detection_delay:.1f} min"
             if result.mean_detection_delay is not None
-            else "no fraud detected"
+            else "missed"
         )
-        print(f"  mean detection delay: {delay_text}")
+        print(
+            f"{result.name:<20} {result.precision:>9.3f} {result.recall:>8.3f} "
+            f"{result.false_alarms:>12} {delay_text:>12}"
+        )
         for scenario, delay in sorted(result.scenario_delays.items()):
             scenario_delay = f"{delay:.1f} min" if delay is not None else "missed"
             print(f"  {scenario}: {scenario_delay}")

@@ -155,6 +155,13 @@ def store_email(
     if transaction is None:
         return None
 
+    return store_parsed_transaction(transaction, database)
+
+
+def store_parsed_transaction(
+    transaction: ParsedTransaction, database: sqlite3.Connection
+) -> int:
+    """Persist only the transaction fields extracted by the parser."""
     cursor = database.execute(
         """
         INSERT INTO transactions (timestamp, amount, direction, receiver, account_last4)

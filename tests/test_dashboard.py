@@ -23,6 +23,11 @@ class DashboardTests(unittest.TestCase):
                 "DEMO_REPLAY_INTERVAL_SECONDS": 0,
             }
         )
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('onboarding_complete', '1')"
+            )
+            database.commit()
         self.client = self.app.test_client()
 
     def test_dashboard_and_metrics_pages_render(self):
@@ -35,7 +40,8 @@ class DashboardTests(unittest.TestCase):
         metrics = self.client.get("/metrics")
         self.assertEqual(metrics.status_code, 200)
         self.assertIn(b"Isolation Forest", metrics.data)
-        self.assertIn(b"Rule baseline", metrics.data)
+        self.assertIn(b"Rules", metrics.data)
+        self.assertIn(b"Hybrid", metrics.data)
         self.assertIn(b"False alarms", metrics.data)
 
     def test_scenario_replays_in_background_and_populates_alerts(self):
@@ -70,6 +76,23 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(transactions[0]["risk_score"], 1.0)
         self.assertEqual(transactions[0]["alert_status"], "pending")
         self.assertEqual(len(dashboard["alerts"]), 1)
+        with closing(sqlite3.connect(self.database_path)) as database:
+            run = database.execute(
+                """
+                SELECT scenario, risk_threshold, precision, recall, detection_delay
+                FROM demo_runs WHERE id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+        self.assertEqual(run, ("shock_transfer", 0.8, 1.0, 1.0, 0.0))
+
+        history_page = self.client.get(
+            f"/metrics?run_a={run_id}&run_b={run_id}"
+        )
+        self.assertEqual(history_page.status_code, 200)
+        self.assertIn(b"Run history", history_page.data)
+        self.assertIn(b"Compare runs", history_page.data)
+        self.assertIn(f"Run #{run_id}".encode(), history_page.data)
 
     def test_legacy_database_gets_dashboard_columns_without_losing_rows(self):
         legacy_path = Path(self.temp_dir.name) / "legacy.sqlite"
@@ -97,9 +120,19 @@ class DashboardTests(unittest.TestCase):
                     priority INTEGER NOT NULL DEFAULT 1,
                     enabled INTEGER NOT NULL DEFAULT 1
                 );
+                CREATE TABLE demo_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scenario TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'running',
+                    started_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    error TEXT
+                );
                 INSERT INTO transactions
                     (timestamp, amount, direction, receiver, account_last4)
                 VALUES ('2026-01-01T10:00:00+00:00', 50, 'debit', 'Shop', '1234');
+                INSERT INTO demo_runs (scenario, started_at)
+                VALUES ('slow_drain', '2026-01-01T00:00:00+00:00');
                 """
             )
 
@@ -115,11 +148,25 @@ class DashboardTests(unittest.TestCase):
             run_table = database.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'demo_runs'"
             ).fetchone()
+            run_columns = {
+                row[1] for row in database.execute("PRAGMA table_info(demo_runs)")
+            }
+            gmail_table = database.execute(
+                """
+                SELECT name FROM sqlite_master
+                WHERE type = 'table' AND name = 'gmail_processed_messages'
+                """
+            ).fetchone()
         self.assertTrue(
             {"risk_score", "risk_reason", "scenario", "demo_run_id"} <= columns
         )
         self.assertEqual(row, (50.0, 0.0, "live"))
         self.assertIsNotNone(run_table)
+        self.assertTrue(
+            {"risk_threshold", "precision", "recall", "detection_delay"}
+            <= run_columns
+        )
+        self.assertIsNotNone(gmail_table)
 
     def test_unknown_scenario_returns_not_found(self):
         response = self.client.post("/demo/not-a-scenario")

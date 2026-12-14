@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
-SCENARIOS = ("normal_week", "slow_drain", "shock_transfer")
+SCENARIOS = ("normal_week", "slow_drain", "shock_transfer", "novel_pattern")
 OUTPUT_DIR = Path(__file__).parent
 BASE_TIME = datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc)
 
@@ -120,6 +120,33 @@ def generate_scenarios(
             "shock",
         )
     ]
+
+    payment_count = rng.randint(6, 10)
+    receiver_count = rng.randint(4, 5)
+    novel_receivers = tuple(
+        f"unfamiliar recipient {index + 1}" for index in range(receiver_count)
+    )
+    novel_start = BASE_TIME.replace(hour=1, minute=0)
+    novel_minutes = sorted(rng.sample(range(180), payment_count))
+    novel_rows = []
+    for event_number, minute in enumerate(novel_minutes):
+        receiver = (
+            novel_receivers[event_number]
+            if event_number < receiver_count
+            else rng.choice(novel_receivers)
+        )
+        novel_rows.append(
+            _transaction(
+                "novel_pattern",
+                novel_start + timedelta(minutes=minute),
+                rng.randint(800, 3_000),
+                "debit",
+                receiver,
+                "fraud",
+                f"novel-{event_number}",
+            )
+        )
+    scenarios["novel_pattern"] = novel_rows
     return scenarios
 
 

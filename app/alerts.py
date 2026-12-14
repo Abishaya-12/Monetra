@@ -4,12 +4,17 @@ import json
 import logging
 import re
 import sqlite3
+import time
+from base64 import b64encode
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from contextlib import closing
 from datetime import datetime, timezone
+from html import escape
 from threading import Timer
+from typing import Callable
 from urllib.error import URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .detector import Detection
@@ -119,12 +124,76 @@ class WhatsAppNotifier(Notifier):
         raise NotImplementedError("WhatsApp delivery is not implemented yet")
 
 
-class VoiceEscalation:
-    """Log the text that a future text-to-speech provider should speak."""
+class VoiceProvider(ABC):
+    """Interface for voice-call escalation providers."""
+
+    @abstractmethod
+    def escalate(self, message: str, contact: Mapping[str, object] | None) -> None:
+        """Deliver a short spoken escalation message."""
+
+
+class LogVoiceProvider(VoiceProvider):
+    """Log the message that a configured voice provider would speak."""
 
     def escalate(self, message: str, contact: Mapping[str, object] | None) -> None:
         recipient = str(contact["name"]) if contact else "configured contact"
         logger.warning("Voice escalation for %s: %s", recipient, message)
+
+
+class TwilioVoiceProvider(VoiceProvider):
+    """Place a call through the Twilio Calls API."""
+
+    def __init__(
+        self,
+        account_sid: str,
+        auth_token: str,
+        from_number: str,
+        to_number: str,
+        timeout_seconds: float = 10,
+    ) -> None:
+        values = (account_sid, auth_token, from_number, to_number)
+        if not all(value.strip() for value in values):
+            raise ValueError("All TWILIO_* voice settings are required")
+        if timeout_seconds <= 0:
+            raise ValueError("Twilio timeout must be positive")
+        self.account_sid = account_sid
+        self.auth_token = auth_token
+        self.from_number = from_number
+        self.to_number = to_number
+        self.timeout_seconds = timeout_seconds
+
+    def escalate(self, message: str, contact: Mapping[str, object] | None) -> None:
+        spoken_message = escape(message[:300])
+        twiml = f"<Response><Say>{spoken_message}</Say></Response>"
+        payload = urlencode(
+            {
+                "To": self.to_number,
+                "From": self.from_number,
+                "Twiml": twiml,
+            }
+        ).encode("utf-8")
+        credentials = b64encode(
+            f"{self.account_sid}:{self.auth_token}".encode("utf-8")
+        ).decode("ascii")
+        request = Request(
+            (
+                "https://api.twilio.com/2010-04-01/Accounts/"
+                f"{self.account_sid}/Calls.json"
+            ),
+            data=payload,
+            headers={
+                "Authorization": f"Basic {credentials}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=self.timeout_seconds) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except (URLError, TimeoutError, json.JSONDecodeError) as error:
+            raise RuntimeError("Twilio voice call failed") from error
+        if not isinstance(result, dict) or not result.get("sid"):
+            raise RuntimeError("Twilio rejected the voice call")
 
 
 def parse_callback_data(callback_data: str) -> tuple[int, str]:
@@ -155,12 +224,25 @@ def create_alert_dispatcher(config: Mapping[str, object]) -> "AlertDispatcher":
     """Build a dispatcher from Flask-style config, defaulting to console."""
     token = config.get("TELEGRAM_BOT_TOKEN")
     notifier = TelegramNotifier(str(token)) if token else ConsoleNotifier()
+    voice_provider_name = str(config.get("VOICE_PROVIDER", "log")).lower()
+    if voice_provider_name == "log":
+        voice_provider = LogVoiceProvider()
+    elif voice_provider_name == "twilio":
+        voice_provider = TwilioVoiceProvider(
+            str(config.get("TWILIO_ACCOUNT_SID", "")),
+            str(config.get("TWILIO_AUTH_TOKEN", "")),
+            str(config.get("TWILIO_FROM_NUMBER", "")),
+            str(config.get("TWILIO_TO_NUMBER", "")),
+        )
+    else:
+        raise ValueError("VOICE_PROVIDER must be 'log' or 'twilio'")
     return AlertDispatcher(
         str(config["DATABASE"]),
         notifier=notifier,
         response_timeout_seconds=float(
             config.get("ALERT_RESPONSE_TIMEOUT_SECONDS", 20)
         ),
+        voice_provider=voice_provider,
     )
 
 
@@ -172,14 +254,16 @@ class AlertDispatcher:
         database_path: str,
         notifier: Notifier | None = None,
         response_timeout_seconds: float = 20,
-        voice_escalation: VoiceEscalation | None = None,
+        voice_provider: VoiceProvider | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if response_timeout_seconds < 0:
             raise ValueError("response_timeout_seconds cannot be negative")
         self.database_path = database_path
         self.notifier = notifier or ConsoleNotifier()
         self.response_timeout_seconds = response_timeout_seconds
-        self.voice_escalation = voice_escalation or VoiceEscalation()
+        self.voice_provider = voice_provider or LogVoiceProvider()
+        self.clock = clock
 
     def dispatch(
         self,
@@ -205,14 +289,33 @@ class AlertDispatcher:
 
         primary = contacts[0] if contacts else None
         self._send(alert_id, transaction, detection, primary)
-        timer = Timer(
+        deadline = self.clock() + self.response_timeout_seconds
+        self._schedule_escalation(
             self.response_timeout_seconds,
+            alert_id,
+            transaction,
+            detection,
+            contacts[1:2],
+            deadline,
+        )
+        return alert_id
+
+    def _schedule_escalation(
+        self,
+        delay: float,
+        alert_id: int,
+        transaction: Mapping[str, object],
+        detection: Detection,
+        second_contacts: list[dict[str, object]],
+        deadline: float,
+    ) -> None:
+        timer = Timer(
+            delay,
             self._escalate,
-            args=(alert_id, transaction, detection, contacts[1:2]),
+            args=(alert_id, transaction, detection, second_contacts, deadline),
         )
         timer.daemon = True
         timer.start()
-        return alert_id
 
     def _send(
         self,
@@ -233,7 +336,20 @@ class AlertDispatcher:
         transaction: Mapping[str, object],
         detection: Detection,
         second_contacts: list[dict[str, object]],
+        deadline: float,
     ) -> None:
+        remaining = deadline - self.clock()
+        if remaining > 0:
+            self._schedule_escalation(
+                remaining,
+                alert_id,
+                transaction,
+                detection,
+                second_contacts,
+                deadline,
+            )
+            return
+
         with closing(sqlite3.connect(self.database_path)) as database:
             cursor = database.execute(
                 """
@@ -253,7 +369,10 @@ class AlertDispatcher:
             )
         else:
             self._send(alert_id, transaction, detection, second_contact)
-        self.voice_escalation.escalate(
-            f"Unanswered Monetra alert {alert_id}: {detection.reason}",
-            second_contact,
-        )
+        try:
+            self.voice_provider.escalate(
+                f"Unanswered Monetra alert {alert_id}: {detection.reason}",
+                second_contact,
+            )
+        except RuntimeError:
+            logger.exception("Voice escalation failed")

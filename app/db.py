@@ -34,6 +34,15 @@ def init_db(app: Flask) -> None:
         database.executescript(schema_path.read_text(encoding="utf-8"))
         _ensure_column(
             database,
+            "demo_runs",
+            "risk_threshold",
+            "REAL NOT NULL DEFAULT 0.8 CHECK (risk_threshold BETWEEN 0 AND 1)",
+        )
+        _ensure_column(database, "demo_runs", "precision", "REAL")
+        _ensure_column(database, "demo_runs", "recall", "REAL")
+        _ensure_column(database, "demo_runs", "detection_delay", "REAL")
+        _ensure_column(
+            database,
             "transactions",
             "risk_score",
             "REAL NOT NULL DEFAULT 0 CHECK (risk_score BETWEEN 0 AND 1)",

@@ -1,5 +1,6 @@
 """Background replay of generated transaction scenarios."""
 
+import csv
 import json
 import logging
 import sqlite3
@@ -14,12 +15,82 @@ from typing import Any
 from data.generate import SCENARIOS
 
 from .alerts import AlertDispatcher
-from .detector import Detection, NormalHistoryDetector, rule_baseline
+from .config import DEFAULT_RISK_THRESHOLD
+from .detector import (
+    Detection,
+    NormalHistoryDetector,
+    combine_detections,
+    rule_baseline,
+)
 from .features import build_features
 from .parser import parse_email
 
 logger = logging.getLogger(__name__)
 _DATA_DIR = Path(__file__).parents[1] / "data"
+
+
+def _load_labels() -> dict[str, bool]:
+    with (_DATA_DIR / "labels.csv").open(newline="", encoding="utf-8") as label_file:
+        return {
+            row["transaction_id"]: row["label"] == "fraud"
+            for row in csv.DictReader(label_file)
+        }
+
+
+def _run_metrics(
+    transactions: list[dict[str, object]],
+    detections: list[Detection],
+    labels: Mapping[str, bool],
+) -> tuple[float, float, float | None]:
+    """Calculate precision, recall, and first-fraud detection delay."""
+    try:
+        actual = [
+            labels[str(transaction["external_id"])]
+            for transaction in transactions
+        ]
+    except KeyError as error:
+        raise ValueError(
+            "A replay transaction has no corresponding evaluation label"
+        ) from error
+    true_positives = sum(
+        is_fraud and detection.flagged
+        for is_fraud, detection in zip(actual, detections)
+    )
+    false_positives = sum(
+        not is_fraud and detection.flagged
+        for is_fraud, detection in zip(actual, detections)
+    )
+    false_negatives = sum(
+        is_fraud and not detection.flagged
+        for is_fraud, detection in zip(actual, detections)
+    )
+    precision = (
+        true_positives / (true_positives + false_positives)
+        if true_positives + false_positives
+        else 0.0
+    )
+    recall = (
+        true_positives / (true_positives + false_negatives)
+        if true_positives + false_negatives
+        else 0.0
+    )
+
+    fraud_times = [
+        datetime.fromisoformat(str(transaction["timestamp"]).replace("Z", "+00:00"))
+        for transaction, is_fraud in zip(transactions, actual)
+        if is_fraud
+    ]
+    detected_times = [
+        datetime.fromisoformat(str(transaction["timestamp"]).replace("Z", "+00:00"))
+        for transaction, is_fraud, detection in zip(transactions, actual, detections)
+        if is_fraud and detection.flagged
+    ]
+    delay = (
+        (min(detected_times) - min(fraud_times)).total_seconds() / 60
+        if fraud_times and detected_times
+        else None
+    )
+    return precision, recall, delay
 
 
 def _load_transactions(scenario: str) -> list[dict[str, object]]:
@@ -81,7 +152,8 @@ def dashboard_snapshot(database: sqlite3.Connection) -> dict[str, Any]:
     ]
     latest_run = database.execute(
         """
-        SELECT id, scenario, status, started_at, completed_at, error
+        SELECT id, scenario, risk_threshold, precision, recall, detection_delay,
+               status, started_at, completed_at, error
         FROM demo_runs ORDER BY id DESC LIMIT 1
         """
     ).fetchone()
@@ -100,12 +172,16 @@ class ReplayManager:
         database_path: str,
         interval_seconds: float = 0.15,
         alert_dispatcher: AlertDispatcher | None = None,
+        risk_threshold: float = DEFAULT_RISK_THRESHOLD,
     ) -> None:
         if interval_seconds < 0:
             raise ValueError("interval_seconds cannot be negative")
+        if not 0 < risk_threshold <= 1:
+            raise ValueError("risk_threshold must be between 0 and 1")
         self.database_path = database_path
         self.interval_seconds = interval_seconds
         self.alert_dispatcher = alert_dispatcher or AlertDispatcher(database_path)
+        self.risk_threshold = risk_threshold
 
     def start(self, scenario: str) -> int:
         """Start a scenario replay and return its run ID."""
@@ -122,8 +198,15 @@ class ReplayManager:
                 raise RuntimeError("A scenario replay is already in progress")
 
             cursor = database.execute(
-                "INSERT INTO demo_runs (scenario, started_at) VALUES (?, ?)",
-                (scenario, datetime.now(timezone.utc).isoformat(timespec="seconds")),
+                """
+                INSERT INTO demo_runs (scenario, risk_threshold, started_at)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    scenario,
+                    self.risk_threshold,
+                    datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                ),
             )
             run_id = int(cursor.lastrowid)
             database.commit()
@@ -145,9 +228,13 @@ class ReplayManager:
         try:
             normal_transactions = _load_transactions("normal_week")
             training_features = build_features(normal_transactions)
-            detector = NormalHistoryDetector().fit(training_features)
+            detector = NormalHistoryDetector(
+                risk_threshold=self.risk_threshold
+            ).fit(training_features)
             history: list[dict[str, object]] = []
             replay_transactions = _load_transactions(scenario)
+            labels = _load_labels()
+            detections: list[Detection] = []
             alert_sent = False
 
             with closing(sqlite3.connect(self.database_path)) as database:
@@ -158,19 +245,8 @@ class ReplayManager:
                     features = build_features([transaction], history=history)[0]
                     model_result = detector.score(features)
                     baseline_result = rule_baseline(features)
-                    risk_score = max(
-                        model_result.risk_score, baseline_result.risk_score
-                    )
-                    reason = (
-                        baseline_result.reason
-                        if baseline_result.flagged
-                        else model_result.reason
-                    )
-                    detection = Detection(
-                        risk_score=risk_score,
-                        reason=reason,
-                        flagged=model_result.flagged or baseline_result.flagged,
-                    )
+                    detection = combine_detections(model_result, baseline_result)
+                    detections.append(detection)
                     cursor = database.execute(
                         """
                         INSERT INTO transactions (
@@ -199,14 +275,21 @@ class ReplayManager:
                         alert_sent = True
                     history.append(transaction)
 
+                precision, recall, detection_delay = _run_metrics(
+                    replay_transactions, detections, labels
+                )
                 database.execute(
                     """
                     UPDATE demo_runs
-                    SET status = 'completed', completed_at = ?
+                    SET status = 'completed', completed_at = ?,
+                        precision = ?, recall = ?, detection_delay = ?
                     WHERE id = ?
                     """,
                     (
                         datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        precision,
+                        recall,
+                        detection_delay,
                         run_id,
                     ),
                 )

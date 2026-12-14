@@ -79,6 +79,114 @@
         </section>
         <p class="metrics-note muted">Detection delay is measured from the first fraud transaction in each scenario.</p>
       {% endif %}
+
+      <section class="panel metrics-panel run-history-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">REPLAY HISTORY</p>
+            <h2>Run history</h2>
+          </div>
+        </div>
+        {% if run_history %}
+          <form class="run-compare-form" method="get" action="{{ url_for('main.metrics') }}">
+            <label>
+              Compare run
+              <select name="run_a">
+                {% for run in run_history %}
+                  <option value="{{ run.id }}" {% if run_a and run_a.id == run.id %}selected{% endif %}>
+                    #{{ run.id }} | {{ run.scenario|replace('_', ' ')|title }}
+                  </option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>
+              With run
+              <select name="run_b">
+                {% for run in run_history %}
+                  <option value="{{ run.id }}" {% if run_b and run_b.id == run.id %}selected{% endif %}>
+                    #{{ run.id }} | {{ run.scenario|replace('_', ' ')|title }}
+                  </option>
+                {% endfor %}
+              </select>
+            </label>
+            <button type="submit">Compare runs</button>
+          </form>
+
+          {% if run_a and run_b %}
+            <div class="table-scroll run-comparison">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Metric</th>
+                    <th scope="col">Run #{{ run_a.id }} | {{ run_a.scenario|replace('_', ' ')|title }}</th>
+                    <th scope="col">Run #{{ run_b.id }} | {{ run_b.scenario|replace('_', ' ')|title }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Threshold</th>
+                    <td>{{ "%.2f"|format(run_a.risk_threshold) }}</td>
+                    <td>{{ "%.2f"|format(run_b.risk_threshold) }}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Precision</th>
+                    <td>{% if run_a.precision is not none %}{{ "%.3f"|format(run_a.precision) }}{% else %}—{% endif %}</td>
+                    <td>{% if run_b.precision is not none %}{{ "%.3f"|format(run_b.precision) }}{% else %}—{% endif %}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Recall</th>
+                    <td>{% if run_a.recall is not none %}{{ "%.3f"|format(run_a.recall) }}{% else %}—{% endif %}</td>
+                    <td>{% if run_b.recall is not none %}{{ "%.3f"|format(run_b.recall) }}{% else %}—{% endif %}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Detection delay</th>
+                    <td>{% if run_a.detection_delay is not none %}{{ "%.1f"|format(run_a.detection_delay) }} min{% else %}—{% endif %}</td>
+                    <td>{% if run_b.detection_delay is not none %}{{ "%.1f"|format(run_b.detection_delay) }} min{% else %}—{% endif %}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Status</th>
+                    <td>{{ run_a.status|title }}</td>
+                    <td>{{ run_b.status|title }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          {% endif %}
+
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Run</th>
+                  <th scope="col">Scenario</th>
+                  <th scope="col">Threshold</th>
+                  <th scope="col">Precision</th>
+                  <th scope="col">Recall</th>
+                  <th scope="col">Detection delay</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Started</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for run in run_history %}
+                  <tr>
+                    <th scope="row">#{{ run.id }}</th>
+                    <td>{{ run.scenario|replace('_', ' ')|title }}</td>
+                    <td>{{ "%.2f"|format(run.risk_threshold) }}</td>
+                    <td>{% if run.precision is not none %}{{ "%.3f"|format(run.precision) }}{% else %}—{% endif %}</td>
+                    <td>{% if run.recall is not none %}{{ "%.3f"|format(run.recall) }}{% else %}—{% endif %}</td>
+                    <td>{% if run.detection_delay is not none %}{{ "%.1f"|format(run.detection_delay) }} min{% else %}—{% endif %}</td>
+                    <td>{{ run.status|title }}</td>
+                    <td>{{ run.started_at }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <p class="empty-state">Replay a scenario to start a run history.</p>
+        {% endif %}
+      </section>
     </main>
   </body>
 </html>

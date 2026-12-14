@@ -1,14 +1,18 @@
 """HTTP routes for SilverShield."""
 
 import hmac
+import sqlite3
 from collections.abc import Mapping
 
 from flask import (
     Blueprint,
+    abort,
     current_app,
     jsonify,
+    redirect,
     render_template,
     request,
+    url_for,
 )
 
 from .alerts import update_alert_status
@@ -21,7 +25,67 @@ bp = Blueprint("main", __name__)
 @bp.get("/")
 def home():
     """Render the transaction and alert dashboard."""
-    return render_template("dashboard.html", dashboard=dashboard_snapshot(get_db()))
+    database = get_db()
+    if _get_setting(database, "onboarding_complete", "0") != "1":
+        step = int(_get_setting(database, "onboarding_step", "1"))
+        return redirect(url_for("main.onboarding", step=step))
+    return render_template("dashboard.html", dashboard=dashboard_snapshot(database))
+
+
+@bp.route("/onboarding/<int:step>", methods=["GET", "POST"])
+def onboarding(step: int):
+    """Run the mock email-consent and family-contact setup flow."""
+    if step not in (1, 2, 3):
+        abort(404)
+
+    database = get_db()
+    if _get_setting(database, "onboarding_complete", "0") == "1":
+        return redirect(url_for("main.home"))
+    current_step = int(_get_setting(database, "onboarding_step", "1"))
+    if step != current_step:
+        return redirect(url_for("main.onboarding", step=current_step))
+
+    error = None
+    name = ""
+    telegram_chat_id = ""
+    if request.method == "POST":
+        if step == 1:
+            _set_setting(database, "onboarding_step", "2")
+            database.commit()
+            return redirect(url_for("main.onboarding", step=2))
+        if step == 2:
+            name = request.form.get("name", "").strip()
+            telegram_chat_id = request.form.get("telegram_chat_id", "").strip()
+            if not name or not telegram_chat_id:
+                error = "Enter both a name and a Telegram chat ID."
+            else:
+                try:
+                    database.execute(
+                        """
+                        INSERT INTO contacts (name, telegram_chat_id)
+                        VALUES (?, ?)
+                        """,
+                        (name, telegram_chat_id),
+                    )
+                except sqlite3.IntegrityError:
+                    database.rollback()
+                    error = "That Telegram chat ID is already saved."
+                else:
+                    _set_setting(database, "onboarding_step", "3")
+                    database.commit()
+                    return redirect(url_for("main.onboarding", step=3))
+        else:
+            _set_setting(database, "onboarding_complete", "1")
+            database.commit()
+            return redirect(url_for("main.home"))
+
+    return render_template(
+        "onboarding.html",
+        step=step,
+        error=error,
+        name=name,
+        telegram_chat_id=telegram_chat_id,
+    ), (400 if error else 200)
 
 
 @bp.get("/api/dashboard")
@@ -48,15 +112,36 @@ def metrics():
     """Render the model and rule-baseline evaluation results."""
     from evaluate import evaluate_scenarios
 
+    error = None
     try:
         results = evaluate_scenarios()
-    except (OSError, KeyError, ValueError, RuntimeError) as error:
+    except (OSError, KeyError, ValueError, RuntimeError) as caught:
         current_app.logger.exception("Could not calculate evaluation metrics")
-        return (
-            render_template("metrics.html", metrics=[], error=str(error)),
-            503,
+        error = str(caught)
+        results = []
+
+    database = get_db()
+    history = [
+        dict(row)
+        for row in database.execute(
+            """
+            SELECT id, scenario, risk_threshold, precision, recall, detection_delay,
+                   status, started_at, completed_at
+            FROM demo_runs ORDER BY id DESC LIMIT 50
+            """
         )
-    return render_template("metrics.html", metrics=results, error=None)
+    ]
+    runs_by_id = {str(run["id"]): run for run in history}
+    run_a = runs_by_id.get(request.args.get("run_a", ""))
+    run_b = runs_by_id.get(request.args.get("run_b", ""))
+    return render_template(
+        "metrics.html",
+        metrics=results,
+        error=error,
+        run_history=history,
+        run_a=run_a,
+        run_b=run_b,
+    ), (503 if error else 200)
 
 
 @bp.get("/health")
@@ -91,3 +176,20 @@ def telegram_webhook():
     if not updated:
         return jsonify(error="Alert is missing or already answered"), 409
     return jsonify(status="updated")
+
+
+def _get_setting(database, key: str, default: str) -> str:
+    row = database.execute(
+        "SELECT value FROM app_settings WHERE key = ?", (key,)
+    ).fetchone()
+    return row["value"] if row else default
+
+
+def _set_setting(database, key: str, value: str) -> None:
+    database.execute(
+        """
+        INSERT INTO app_settings (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (key, value),
+    )

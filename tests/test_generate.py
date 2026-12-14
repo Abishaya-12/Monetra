@@ -8,6 +8,9 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
+from app.detector import rule_baseline
+from app.features import build_features
+from app.parser import parse_email
 from data.generate import SCENARIOS, generate_scenarios, write_dataset
 
 
@@ -131,6 +134,44 @@ class GeneratorTests(unittest.TestCase):
                 )[0]["timestamp"]
             )
             self.assertLess(shock_time.hour, 6)
+
+            novel = transactions["novel_pattern"]
+            self.assertGreaterEqual(len(novel), 6)
+            self.assertLessEqual(len(novel), 10)
+            self.assertGreaterEqual(len({transaction[2] for transaction in novel}), 4)
+            self.assertLessEqual(len({transaction[2] for transaction in novel}), 5)
+            self.assertTrue(
+                all(
+                    transaction[0] == "debit"
+                    and 800 <= int(transaction[1].replace(",", "")) <= 3_000
+                    for transaction in novel
+                )
+            )
+            novel_emails = json.loads(
+                (output_dir / "novel_pattern.json").read_text(encoding="utf-8")
+            )
+            novel_records = []
+            for email in novel_emails:
+                parsed = parse_email(email)
+                if parsed is None:
+                    self.fail("Generated novel-pattern email could not be parsed")
+                novel_records.append(
+                    {
+                        "timestamp": parsed.timestamp,
+                        "amount": parsed.amount,
+                        "direction": parsed.direction,
+                        "receiver": parsed.receiver,
+                    }
+                )
+                timestamp = datetime.fromisoformat(email["timestamp"])
+                self.assertGreaterEqual(timestamp.hour, 1)
+                self.assertLess(timestamp.hour, 4)
+            self.assertFalse(
+                any(
+                    rule_baseline(row).flagged
+                    for row in build_features(novel_records)
+                )
+            )
 
     def test_seed_produces_repeatable_scenario_values(self):
         first = generate_scenarios(seed=11)
