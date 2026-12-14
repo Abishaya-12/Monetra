@@ -134,6 +134,55 @@ class AlertTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(status, "escalated")
 
+    def test_dispatch_escalates_through_all_contacts_in_order(self):
+        transaction_id = self._create_transaction_and_contacts()
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.execute(
+                """
+                INSERT INTO contacts (name, telegram_chat_id, priority)
+                VALUES ('Final', '333', 3)
+                """
+            )
+            database.commit()
+
+        notifier = _RecordingNotifier()
+        voice = Mock()
+        dispatcher = AlertDispatcher(
+            self.database_path,
+            notifier=notifier,
+            response_timeout_seconds=0,
+            voice_provider=voice,
+        )
+
+        class ImmediateTimer:
+            def __init__(self, _interval, function, args):
+                self.function = function
+                self.args = args
+                self.daemon = False
+
+            def start(self):
+                self.function(*self.args)
+
+        with closing(sqlite3.connect(self.database_path)) as database:
+            with patch("app.alerts.Timer", ImmediateTimer):
+                alert_id = dispatcher.dispatch(
+                    database,
+                    transaction_id,
+                    {"amount": 100, "direction": "debit", "receiver": "Shop"},
+                    Detection(0.9, "Unusual transaction pattern", True),
+                )
+
+        self.assertEqual(
+            notifier.deliveries,
+            [
+                (alert_id, "Primary"),
+                (alert_id, "Backup"),
+                (alert_id, "Final"),
+            ],
+        )
+        voice.escalate.assert_called_once()
+        self.assertEqual(voice.escalate.call_args.args[1]["name"], "Final")
+
     def test_alert_dispatch_only_uses_contacts_owned_by_transaction_user(self):
         with closing(sqlite3.connect(self.database_path)) as database:
             first_user = database.execute(

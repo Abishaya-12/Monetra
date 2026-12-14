@@ -91,6 +91,29 @@ a {
   margin-bottom: 24px;
 }
 
+.page-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.contact-list {
+  display: grid;
+  gap: 10px;
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contact-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid #e8eef2;
+}
+
 .eyebrow {
   margin: 0 0 8px;
   color: #16827c;

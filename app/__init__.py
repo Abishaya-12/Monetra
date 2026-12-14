@@ -50,6 +50,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         ALERT_RESPONSE_TIMEOUT_SECONDS=int(
             os.environ.get("ALERT_RESPONSE_TIMEOUT_SECONDS", "20")
         ),
+        ADMIN_EMAILS=os.environ.get("ADMIN_EMAILS", ""),
         RISK_THRESHOLD=float(
             os.environ.get("RISK_THRESHOLD", str(DEFAULT_RISK_THRESHOLD))
         ),
@@ -80,7 +81,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         GMAIL_POLL_INTERVAL_SECONDS=int(
             os.environ.get("GMAIL_POLL_INTERVAL_SECONDS", "60")
         ),
-        PORT=int(os.environ.get("PORT", "5001")),
+        PORT=int(os.environ.get("PORT", "5002")),
         DEBUG=debug_enabled,
     )
 

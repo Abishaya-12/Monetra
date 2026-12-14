@@ -36,6 +36,20 @@ bp = Blueprint("main", __name__)
 CSRF_COOKIE_NAME = "monetra_csrf_token"
 
 
+def _is_admin_email(email: str) -> bool:
+    allowed_emails = {
+        value.strip().casefold()
+        for value in str(current_app.config.get("ADMIN_EMAILS", "")).split(",")
+        if value.strip()
+    }
+    return email.strip().casefold() in allowed_emails
+
+
+def _normalize_whatsapp_number(value: str) -> str:
+    number = re.sub(r"[\s-]", "", value)
+    return number[1:] if number.startswith("+") else number
+
+
 @bp.before_app_request
 def csrf_protect() -> Response | None:
     """Require a session-bound CSRF token for every non-webhook POST."""
@@ -76,6 +90,16 @@ def inject_email_delivery_mode() -> dict[str, bool]:
     return {
         "console_email_mode": isinstance(
             current_app.extensions.get("email_sender"), ConsoleEmailSender
+        )
+    }
+
+
+@bp.app_context_processor
+def inject_admin_status() -> dict[str, bool]:
+    user = getattr(g, "user", None)
+    return {
+        "is_admin_account": bool(
+            user and _is_admin_email(str(user["email"]))
         )
     }
 
@@ -237,6 +261,19 @@ def onboarded_required(view: Callable) -> Callable:
             return redirect(
                 url_for("main.onboarding", step=int(g.user["onboarding_step"]))
             )
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def admin_required(view: Callable) -> Callable:
+    """Require a verified, onboarded account listed in ADMIN_EMAILS."""
+
+    @onboarded_required
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not _is_admin_email(str(g.user["email"])):
+            abort(403)
         return view(*args, **kwargs)
 
     return wrapped
@@ -512,9 +549,7 @@ def onboarding(step: int):
             name = request.form.get("name", "").strip()
             telegram_chat_id = request.form.get("telegram_chat_id", "").strip()
             raw_whatsapp_number = request.form.get("whatsapp_number", "").strip()
-            whatsapp_number = re.sub(r"[\s-]", "", raw_whatsapp_number)
-            if whatsapp_number.startswith("+"):
-                whatsapp_number = whatsapp_number[1:]
+            whatsapp_number = _normalize_whatsapp_number(raw_whatsapp_number)
 
             if not name:
                 error = "Enter a contact name."
@@ -769,6 +804,97 @@ def whatsapp_test():
         error=error,
         success=success,
         recent_tests=recent_tests,
+    ), status_code
+
+
+@bp.route("/admin/contacts", methods=["GET", "POST"])
+@admin_required
+def admin_contacts():
+    """Manage this admin account's WhatsApp alert contacts."""
+    database = get_db()
+    user_id = int(g.user["id"])
+    error = None
+    status_code = 200
+    name = ""
+    whatsapp_number = ""
+
+    if request.method == "POST":
+        action = request.form.get("action", "add")
+        if action == "delete":
+            try:
+                contact_id = int(request.form.get("contact_id", ""))
+            except ValueError:
+                error = "Choose a valid contact to remove."
+                status_code = 400
+            else:
+                cursor = database.execute(
+                    """
+                    DELETE FROM contacts
+                    WHERE id = ? AND user_id = ? AND whatsapp_number IS NOT NULL
+                    """,
+                    (contact_id, user_id),
+                )
+                if cursor.rowcount != 1:
+                    error = "That WhatsApp contact could not be found."
+                    status_code = 404
+                else:
+                    database.commit()
+                    return redirect(url_for("main.admin_contacts"))
+        elif action == "add":
+            name = request.form.get("name", "").strip()
+            raw_number = request.form.get("whatsapp_number", "").strip()
+            whatsapp_number = _normalize_whatsapp_number(raw_number)
+            if not name:
+                error = "Enter a contact name."
+                status_code = 400
+            elif not re.fullmatch(r"[0-9]{8,15}", whatsapp_number):
+                error = (
+                    "Enter a WhatsApp number with 8 to 15 digits, including "
+                    "the country code."
+                )
+                status_code = 400
+            elif database.execute(
+                """
+                SELECT 1 FROM contacts
+                WHERE user_id = ? AND whatsapp_number = ?
+                LIMIT 1
+                """,
+                (user_id, whatsapp_number),
+            ).fetchone():
+                error = "That WhatsApp number is already saved."
+                status_code = 400
+            else:
+                database.execute(
+                    """
+                    INSERT INTO contacts (
+                        user_id, name, whatsapp_number
+                    ) VALUES (?, ?, ?)
+                    """,
+                    (user_id, name, whatsapp_number),
+                )
+                database.commit()
+                return redirect(url_for("main.admin_contacts"))
+        else:
+            abort(400)
+
+    contacts = [
+        dict(row)
+        for row in database.execute(
+            """
+            SELECT id, name, whatsapp_number
+            FROM contacts
+            WHERE user_id = ? AND whatsapp_number IS NOT NULL
+            ORDER BY priority, id
+            """,
+            (user_id,),
+        )
+    ]
+    return render_template(
+        "admin_contacts.html",
+        contacts=contacts,
+        error=error,
+        name=name,
+        whatsapp_number=whatsapp_number,
     ), status_code
 
 

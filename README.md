@@ -70,7 +70,7 @@ Start the app:
 python run.py
 ```
 
-Open [http://127.0.0.1:5001](http://127.0.0.1:5001), create an account, and open the one-time verification link delivered by SMTP or printed in the terminal by default. Then complete the three-step onboarding. Step 1, **Connect your inbox (demo)**, is clearly a simulation and does not connect to Gmail. The dashboard can replay **Normal week**, **Slow drain**, and **Shock transfer** in a background thread. The `/metrics` page compares Rules, Isolation Forest, and Hybrid, and retains replay results for side-by-side comparison.
+Open [http://127.0.0.1:5002](http://127.0.0.1:5002), create an account, and open the one-time verification link delivered by SMTP or printed in the terminal by default. Then complete the three-step onboarding. Step 1, **Connect your inbox (demo)**, is clearly a simulation and does not connect to Gmail. The dashboard can replay **Normal week**, **Slow drain**, and **Shock transfer** in a background thread. The `/metrics` page compares Rules, Isolation Forest, and Hybrid, and retains replay results for side-by-side comparison.
 
 Emails are normalized to lowercase and passwords must be at least 10 characters. Verification links expire after 24 hours and can be used once; resending is limited to once per minute. By default, `ConsoleEmailSender` does not send email: the verification page directs you to the application terminal, where the link is printed immediately. To deliver verification links by email, configure SMTP below.
 
@@ -96,6 +96,10 @@ python scripts/demo.py
 
 The default email sender prints verification links to the application terminal; it does not send email over the network. The verification page tells you when this mode is active. To deliver links through SMTP, set `SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM_EMAIL` in `.env`. Optionally set `SMTP_USERNAME` and `SMTP_PASSWORD` together. `SMTP_USE_TLS=1` enables STARTTLS. Keep SMTP credentials private. Email verification is required before onboarding and dashboard access.
 
+### Admin alert contacts
+
+Set `ADMIN_EMAILS` in `.env` to a comma-separated allowlist of verified account emails. These accounts can manage multiple WhatsApp alert contacts for their own account from **Manage alert contacts** on the dashboard. Contacts are notified in priority order: the first receives the alert immediately, each next contact is tried after the response timeout, and a response stops further escalation. Leave the setting empty to disable admin contact management.
+
 ### Telegram alerts
 
 Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` in `.env`, add a contact with a Telegram chat ID in onboarding, and configure Telegram to send callback updates to `/telegram/webhook` with the matching secret header. Without a bot token, Monetra uses console notifications.
@@ -108,7 +112,7 @@ Add a WhatsApp number with its country code (digits only after saving) to a cont
 
 To test delivery, open **WhatsApp test** from the dashboard and send the preview to a saved WhatsApp contact who has opted in. This sends a real approved template through Meta Cloud API; it creates a clearly labelled test alert but does not make a bank transaction. The quick-reply status updates work when the signed webhook below is configured.
 
-Configure the Meta webhook callback URL as `https://<public-host>/whatsapp/webhook`, using `WHATSAPP_VERIFY_TOKEN` for verification, and subscribe to the `messages` field. For local testing, run the app with `python run.py`, start a tunnel with `ngrok http 5001`, and use the HTTPS forwarding URL from ngrok plus `/whatsapp/webhook` in the Meta webhook settings. Keep the Meta app secret and access token private; webhook POST requests are verified with `X-Hub-Signature-256`.
+Configure the Meta webhook callback URL as `https://<public-host>/whatsapp/webhook`, using `WHATSAPP_VERIFY_TOKEN` for verification, and subscribe to the `messages` field. For local testing, run the app with `python run.py`, start a tunnel with `ngrok http 5002`, and use the HTTPS forwarding URL from ngrok plus `/whatsapp/webhook` in the Meta webhook settings. Keep the Meta app secret and access token private; webhook POST requests are verified with `X-Hub-Signature-256`.
 
 ### Voice calls with Twilio
 

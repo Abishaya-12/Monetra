@@ -77,7 +77,10 @@ class SmtpEmailSender(EmailSender):
                     server.login(self.username, self.password)
                 server.send_message(message)
         except (OSError, smtplib.SMTPException) as error:
-            logger.error("Could not send account verification email")
+            logger.error(
+                "Could not send account verification email (%s)",
+                type(error).__name__,
+            )
             raise RuntimeError("Verification email delivery failed") from error
 
 

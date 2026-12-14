@@ -30,7 +30,12 @@
           <h1>Overview</h1>
           <p class="muted">Review activity, risk signals, and alerts.</p>
         </div>
-        <a class="text-link" href="{{ url_for('main.health') }}">Service health</a>
+        <div class="page-actions">
+          {% if is_admin_account %}
+            <a class="text-link" href="{{ url_for('main.admin_contacts') }}">Manage alert contacts</a>
+          {% endif %}
+          <a class="text-link" href="{{ url_for('main.health') }}">Service health</a>
+        </div>
       </section>
 
       <section class="demo-panel" aria-labelledby="demo-heading">

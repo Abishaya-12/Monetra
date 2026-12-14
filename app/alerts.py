@@ -455,7 +455,7 @@ class AlertDispatcher:
             alert_id,
             transaction,
             detection,
-            contacts[1:2],
+            contacts[1:],
             deadline,
         )
         return alert_id
@@ -466,13 +466,13 @@ class AlertDispatcher:
         alert_id: int,
         transaction: Mapping[str, object],
         detection: Detection,
-        second_contacts: list[dict[str, object]],
+        remaining_contacts: list[dict[str, object]],
         deadline: float,
     ) -> None:
         timer = Timer(
             delay,
             self._escalate,
-            args=(alert_id, transaction, detection, second_contacts, deadline),
+            args=(alert_id, transaction, detection, remaining_contacts, deadline),
         )
         timer.daemon = True
         timer.start()
@@ -495,7 +495,7 @@ class AlertDispatcher:
         alert_id: int,
         transaction: Mapping[str, object],
         detection: Detection,
-        second_contacts: list[dict[str, object]],
+        remaining_contacts: list[dict[str, object]],
         deadline: float,
     ) -> None:
         remaining = deadline - self.clock()
@@ -505,7 +505,7 @@ class AlertDispatcher:
                 alert_id,
                 transaction,
                 detection,
-                second_contacts,
+                remaining_contacts,
                 deadline,
             )
             return
@@ -514,7 +514,7 @@ class AlertDispatcher:
             cursor = database.execute(
                 """
                 UPDATE alerts SET status = 'escalated'
-                WHERE id = ? AND status = 'pending'
+                WHERE id = ? AND status IN ('pending', 'escalated')
                 """,
                 (alert_id,),
             )
@@ -522,17 +522,28 @@ class AlertDispatcher:
                 return
             database.commit()
 
-        second_contact = second_contacts[0] if second_contacts else None
-        if second_contact is None:
+        contact = remaining_contacts[0] if remaining_contacts else None
+        if contact is None:
             logger.warning(
-                "Alert %s timed out without a configured second contact", alert_id
+                "Alert %s timed out without another configured contact", alert_id
             )
         else:
-            self._send(alert_id, transaction, detection, second_contact)
+            self._send(alert_id, transaction, detection, contact)
+            next_contacts = remaining_contacts[1:]
+            if next_contacts:
+                self._schedule_escalation(
+                    self.response_timeout_seconds,
+                    alert_id,
+                    transaction,
+                    detection,
+                    next_contacts,
+                    self.clock() + self.response_timeout_seconds,
+                )
+                return
         try:
             self.voice_provider.escalate(
                 f"Unanswered Monetra alert {alert_id}: {detection.reason}",
-                second_contact,
+                contact,
             )
         except RuntimeError:
             logger.exception("Voice escalation failed")
