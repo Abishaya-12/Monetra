@@ -14,8 +14,13 @@
       <nav aria-label="Main navigation">
         <a class="active" href="{{ url_for('main.home') }}">Dashboard</a>
         <a href="{{ url_for('main.metrics') }}">Model metrics</a>
+        <a href="{{ url_for('main.whatsapp_test') }}">WhatsApp test</a>
       </nav>
       <span class="service-indicator"><span></span> Monitoring</span>
+      <form class="logout-form" method="post" action="{{ url_for('main.logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="logout-button" type="submit">Sign out</button>
+      </form>
     </header>
 
     <main class="page-shell">

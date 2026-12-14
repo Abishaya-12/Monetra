@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Monetra | Sign in</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+  </head>
+  <body class="onboarding-page">
+    <header class="topbar onboarding-topbar">
+      <a class="brand" href="{{ url_for('main.login') }}">Monetra</a>
+      <span class="service-indicator"><span></span> Account access</span>
+    </header>
+    <main class="onboarding-shell">
+      <section class="onboarding-card">
+        {% if error %}
+          <p class="form-error" role="alert">{{ error }}</p>
+        {% endif %}
+        <p class="eyebrow">WELCOME BACK</p>
+        <h1>Sign in</h1>
+        <p class="onboarding-lead">Sign in to continue to your Monetra dashboard.</p>
+        <form method="post" class="contact-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label for="login-email">Email address</label>
+          <input id="login-email" name="email" type="email" autocomplete="email" value="{{ email }}" required>
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+          <button class="onboarding-primary" type="submit">Sign in</button>
+        </form>
+      </section>
+      <p class="onboarding-privacy">New to Monetra? <a class="text-link" href="{{ url_for('main.signup') }}">Create an account</a></p>
+    </main>
+  </body>
+</html>

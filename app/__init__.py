@@ -1,6 +1,7 @@
 """Flask application setup."""
 
 import os
+import secrets
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -9,14 +10,39 @@ from flask import Flask
 from .alerts import create_alert_dispatcher
 from .config import DEFAULT_RISK_THRESHOLD
 from .db import init_db
+from .email_sender import create_email_sender
 from .replay import ReplayManager
 
 
 def create_app(test_config: dict | None = None) -> Flask:
     """Create the Flask app and initialize its SQLite database."""
     load_dotenv(Path(__file__).parents[1] / ".env")
+    debug_enabled = os.environ.get("FLASK_DEBUG", "0") == "1"
+    secret_key = (os.environ.get("SECRET_KEY") or "").strip()
+    if test_config and test_config.get("SECRET_KEY"):
+        secret_key = str(test_config["SECRET_KEY"]).strip()
+    if not secret_key:
+        if debug_enabled:
+            secret_key = secrets.token_hex(32)
+        else:
+            raise RuntimeError(
+                "SECRET_KEY must be set in the environment. "
+                "For local development only, set FLASK_DEBUG=1 to use a "
+                "temporary per-run key."
+            )
+
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_mapping(
+        SECRET_KEY=secret_key,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=not debug_enabled,
+        SMTP_HOST=os.environ.get("SMTP_HOST", ""),
+        SMTP_PORT=int(os.environ.get("SMTP_PORT", "587")),
+        SMTP_USERNAME=os.environ.get("SMTP_USERNAME", ""),
+        SMTP_PASSWORD=os.environ.get("SMTP_PASSWORD", ""),
+        SMTP_FROM_EMAIL=os.environ.get("SMTP_FROM_EMAIL", ""),
+        SMTP_USE_TLS=os.environ.get("SMTP_USE_TLS", "1") == "1",
         DATABASE=os.environ.get(
             "MONETRA_DATABASE",
             str(Path(app.instance_path) / "silvershield.sqlite"),
@@ -55,14 +81,19 @@ def create_app(test_config: dict | None = None) -> Flask:
             os.environ.get("GMAIL_POLL_INTERVAL_SECONDS", "60")
         ),
         PORT=int(os.environ.get("PORT", "5001")),
-        DEBUG=os.environ.get("FLASK_DEBUG", "0") == "1",
+        DEBUG=debug_enabled,
     )
 
     if test_config:
         app.config.update(test_config)
+    if "SESSION_COOKIE_SECURE" not in (test_config or {}):
+        app.config["SESSION_COOKIE_SECURE"] = not app.config.get("DEBUG", False)
+    if not app.config.get("SECRET_KEY"):
+        raise RuntimeError("SECRET_KEY must not be empty")
 
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     init_db(app)
+    app.extensions["email_sender"] = create_email_sender(app.config)
     alert_dispatcher = create_alert_dispatcher(app.config)
     app.extensions["replay_manager"] = ReplayManager(
         str(app.config["DATABASE"]),

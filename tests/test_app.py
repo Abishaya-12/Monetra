@@ -17,7 +17,7 @@ class AppTests(unittest.TestCase):
 
             home_response = app.test_client().get("/")
             self.assertEqual(home_response.status_code, 302)
-            self.assertEqual(home_response.headers["Location"], "/onboarding/1")
+            self.assertEqual(home_response.headers["Location"], "/login")
 
             response = app.test_client().get("/health")
 
@@ -32,7 +32,14 @@ class AppTests(unittest.TestCase):
                     )
                 }
             self.assertTrue(
-                {"transactions", "alerts", "contacts", "app_settings"} <= tables
+                {
+                    "users",
+                    "transactions",
+                    "alerts",
+                    "contacts",
+                    "app_settings",
+                }
+                <= tables
             )
 
     def test_legacy_contacts_migrate_without_losing_rows(self):
@@ -70,6 +77,9 @@ class AppTests(unittest.TestCase):
                     row[1]: row
                     for row in database.execute("PRAGMA table_info(contacts)")
                 }
+                legacy_owner = database.execute(
+                    "SELECT user_id FROM contacts WHERE id = 7"
+                ).fetchone()[0]
                 database.execute(
                     """
                     INSERT INTO contacts (name, telegram_chat_id, whatsapp_number)
@@ -96,6 +106,15 @@ class AppTests(unittest.TestCase):
             )
             self.assertEqual(columns["telegram_chat_id"][3], 0)
             self.assertIn("whatsapp_number", columns)
+            self.assertIn("user_id", columns)
+            self.assertIsNone(legacy_owner)
+
+
+def test_onboarded_client_can_open_dashboard(onboarded_client):
+    response = onboarded_client.get("/")
+
+    assert response.status_code == 200
+    assert b"Risk over time" in response.data
 
 
 if __name__ == "__main__":

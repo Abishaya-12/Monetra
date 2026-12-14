@@ -1,5 +1,38 @@
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash TEXT NOT NULL,
+    email_verified_at TEXT,
+    onboarding_step INTEGER NOT NULL DEFAULT 1
+        CHECK (onboarding_step BETWEEN 1 AND 3),
+    onboarding_completed_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_verification_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email_hash TEXT,
+    ip_hash TEXT,
+    attempted_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS auth_attempts_email_time_idx
+    ON auth_attempts (email_hash, attempted_at);
+CREATE INDEX IF NOT EXISTS auth_attempts_ip_time_idx
+    ON auth_attempts (ip_hash, attempted_at);
+
 CREATE TABLE IF NOT EXISTS demo_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id),
     scenario TEXT NOT NULL,
     risk_threshold REAL NOT NULL DEFAULT 0.8
         CHECK (risk_threshold BETWEEN 0 AND 1),
@@ -15,6 +48,7 @@ CREATE TABLE IF NOT EXISTS demo_runs (
 
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id),
     timestamp TEXT NOT NULL,
     amount REAL NOT NULL,
     direction TEXT NOT NULL CHECK (direction IN ('credit', 'debit')),
@@ -36,11 +70,13 @@ CREATE TABLE IF NOT EXISTS alerts (
 
 CREATE TABLE IF NOT EXISTS contacts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id),
     name TEXT NOT NULL,
-    telegram_chat_id TEXT UNIQUE,
+    telegram_chat_id TEXT,
     whatsapp_number TEXT,
     priority INTEGER NOT NULL DEFAULT 1 CHECK (priority > 0),
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    UNIQUE (user_id, telegram_chat_id),
     CHECK (
         (telegram_chat_id IS NOT NULL AND length(trim(telegram_chat_id)) > 0)
         OR whatsapp_number IS NOT NULL

@@ -6,6 +6,8 @@
   const buttons = Array.from(document.querySelectorAll("[data-scenario]"));
   const chartCanvas = document.querySelector("#risk-chart");
   const chartFallback = document.querySelector("#chart-fallback");
+  const csrfInput = document.querySelector('input[name="csrf_token"]');
+  const csrfToken = csrfInput ? csrfInput.value : "";
   let chart = null;
   let activeRunId = null;
 
@@ -179,7 +181,10 @@
       try {
         const response = await fetch(`/demo/${encodeURIComponent(button.dataset.scenario)}`, {
           method: "POST",
-          headers: { "Accept": "application/json" },
+          headers: {
+            "Accept": "application/json",
+            "X-CSRF-Token": csrfToken,
+          },
         });
         const result = await response.json();
         if (!response.ok) {

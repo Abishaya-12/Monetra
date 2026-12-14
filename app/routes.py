@@ -2,36 +2,485 @@
 
 import hashlib
 import hmac
+import math
 import re
+import secrets
 import sqlite3
 from collections.abc import Mapping
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+from typing import Callable
 
 from flask import (
     Blueprint,
+    Response,
     abort,
     current_app,
+    g,
     jsonify,
     redirect,
     render_template,
     request,
+    session,
     url_for,
 )
+from werkzeug.security import check_password_hash, generate_password_hash
 
-from .alerts import update_alert_status
+from .alerts import WhatsAppNotifier, update_alert_status
 from .db import get_db
+from .detector import Detection
+from .email_sender import ConsoleEmailSender
 from .replay import dashboard_snapshot
 
 bp = Blueprint("main", __name__)
+CSRF_COOKIE_NAME = "monetra_csrf_token"
+
+
+@bp.before_app_request
+def csrf_protect() -> Response | None:
+    """Require a session-bound CSRF token for every non-webhook POST."""
+    if request.method != "POST" or request.endpoint in {
+        "main.telegram_webhook",
+        "main.whatsapp_webhook",
+    }:
+        return None
+
+    expected = request.cookies.get(CSRF_COOKIE_NAME, "")
+    supplied = request.form.get("csrf_token") or request.headers.get(
+        "X-CSRF-Token", ""
+    )
+    if (
+        not isinstance(expected, str)
+        or not isinstance(supplied, str)
+        or not expected
+        or not supplied
+        or not hmac.compare_digest(expected, supplied)
+    ):
+        abort(400, description="CSRF token missing or invalid.")
+    return None
+
+
+@bp.app_context_processor
+def inject_csrf_token() -> dict[str, str]:
+    """Make a double-submit token available to form templates."""
+    token = request.cookies.get(CSRF_COOKIE_NAME)
+    if not token:
+        token = secrets.token_urlsafe(32)
+        g.csrf_token = token
+    return {"csrf_token": token}
+
+
+@bp.app_context_processor
+def inject_email_delivery_mode() -> dict[str, bool]:
+    """Tell templates when verification links are printed instead of emailed."""
+    return {
+        "console_email_mode": isinstance(
+            current_app.extensions.get("email_sender"), ConsoleEmailSender
+        )
+    }
+
+
+@bp.after_app_request
+def set_csrf_cookie(response: Response) -> Response:
+    """Persist a CSRF token outside the Flask login session."""
+    token = getattr(g, "csrf_token", None)
+    if token:
+        response.set_cookie(
+            CSRF_COOKIE_NAME,
+            token,
+            httponly=True,
+            secure=bool(current_app.config["SESSION_COOKIE_SECURE"]),
+            samesite="Lax",
+            path="/",
+        )
+    return response
+
+
+def _session_user() -> sqlite3.Row | None:
+    """Load the authenticated user into the request context, if present."""
+    user_id = session.get("user_id")
+    if not isinstance(user_id, int):
+        session.clear()
+        return None
+
+    user = get_db().execute(
+        """
+        SELECT id, email, email_verified_at, onboarding_step,
+               onboarding_completed_at
+        FROM users WHERE id = ?
+        """,
+        (user_id,),
+    ).fetchone()
+    if user is None:
+        session.clear()
+        return None
+    g.user = user
+    return user
+
+
+def _redirect_for_account(
+    onboarding_step: int | None = None,
+) -> Response | None:
+    """Apply the login, verification, and onboarding redirect order."""
+    user = _session_user()
+    if user is None:
+        return redirect(url_for("main.login"))
+    if user["email_verified_at"] is None:
+        return redirect(url_for("main.verify_email"))
+    if user["onboarding_completed_at"] is None:
+        next_step = int(user["onboarding_step"])
+        if onboarding_step == next_step:
+            return None
+        return redirect(url_for("main.onboarding", step=next_step))
+    if request.endpoint == "main.onboarding":
+        return redirect(url_for("main.home"))
+    return None
+
+
+def _auth_rate_limit_keys(email: str) -> tuple[str | None, str | None]:
+    secret = current_app.config["SECRET_KEY"]
+    key = secret.encode("utf-8") if isinstance(secret, str) else bytes(secret)
+
+    def digest(kind: str, value: str) -> str:
+        return hmac.new(
+            key, f"{kind}:{value}".encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+
+    email_hash = digest("email", email) if email else None
+    ip_address = request.remote_addr or ""
+    ip_hash = digest("ip", ip_address) if ip_address else None
+    return email_hash, ip_hash
+
+
+def _auth_rate_limited(email: str) -> bool:
+    email_hash, ip_hash = _auth_rate_limit_keys(email)
+    cutoff = datetime.now(timezone.utc).timestamp() - 15 * 60
+    database = get_db()
+    database.execute(
+        "DELETE FROM auth_attempts WHERE attempted_at <= ?",
+        (cutoff,),
+    )
+    database.commit()
+    if email_hash:
+        count = database.execute(
+            """
+            SELECT COUNT(*) FROM auth_attempts
+            WHERE email_hash = ? AND attempted_at > ?
+            """,
+            (email_hash, cutoff),
+        ).fetchone()[0]
+        if count >= 5:
+            return True
+    if ip_hash:
+        count = database.execute(
+            """
+            SELECT COUNT(*) FROM auth_attempts
+            WHERE ip_hash = ? AND attempted_at > ?
+            """,
+            (ip_hash, cutoff),
+        ).fetchone()[0]
+        if count >= 5:
+            return True
+    return False
+
+
+def _record_auth_failure(email: str) -> None:
+    email_hash, ip_hash = _auth_rate_limit_keys(email)
+    now = datetime.now(timezone.utc).timestamp()
+    database = get_db()
+    database.execute(
+        """
+        INSERT INTO auth_attempts (email_hash, ip_hash, attempted_at)
+        VALUES (?, ?, ?)
+        """,
+        (email_hash, ip_hash, now),
+    )
+    database.commit()
+
+
+def login_required(view: Callable) -> Callable:
+    """Require a valid user ID in the session for a route."""
+
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if _session_user() is None:
+            if request.endpoint in {"main.dashboard_data", "main.start_demo"}:
+                return jsonify(error="Authentication required"), 401
+            return redirect(url_for("main.login"))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def verified_required(view: Callable) -> Callable:
+    """Require a logged-in user with a verified email address."""
+
+    @login_required
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if g.user["email_verified_at"] is None:
+            return redirect(url_for("main.verify_email"))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def onboarded_required(view: Callable) -> Callable:
+    """Require a logged-in user to have completed the setup flow."""
+
+    @verified_required
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if g.user["onboarding_completed_at"] is None:
+            if request.endpoint in {"main.dashboard_data", "main.start_demo"}:
+                return jsonify(error="Onboarding required"), 403
+            return redirect(
+                url_for("main.onboarding", step=int(g.user["onboarding_step"]))
+            )
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+@bp.route("/signup", methods=["GET", "POST"])
+def signup():
+    """Create an account and start email verification."""
+    if session.get("user_id"):
+        return redirect(url_for("main.home"))
+
+    error = None
+    rate_limited = False
+    email = ""
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        if _auth_rate_limited(email):
+            error = "Too many attempts. Try again later."
+            rate_limited = True
+        elif not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            error = "Enter a valid email address."
+            _record_auth_failure(email)
+        elif len(password) < 10:
+            error = "Password must be at least 10 characters."
+            _record_auth_failure(email)
+        else:
+            database = get_db()
+            try:
+                cursor = database.execute(
+                    """
+                    INSERT INTO users (email, password_hash, created_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (
+                        email,
+                        generate_password_hash(password),
+                        datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                database.rollback()
+                error = "An account with this email already exists."
+                _record_auth_failure(email)
+            else:
+                database.commit()
+                user_id = int(cursor.lastrowid)
+                session.clear()
+                session["user_id"] = user_id
+                try:
+                    _issue_verification_email(user_id, email)
+                except RuntimeError:
+                    current_app.logger.error(
+                        "Could not deliver verification email for user %s",
+                        user_id,
+                    )
+                    return render_template(
+                        "verify.html",
+                        email=email,
+                        error=(
+                            "We could not send the verification email. "
+                            "Please try again later."
+                        ),
+                        allow_resend=False,
+                    ), 503
+                return redirect(url_for("main.verify_email"))
+
+    return render_template("signup.html", error=error, email=email), (
+        429 if rate_limited else 400 if error else 200
+    )
+
+
+@bp.route("/login", methods=["GET", "POST"])
+def login():
+    """Authenticate an account using its normalized email and password."""
+    if session.get("user_id"):
+        return redirect(url_for("main.home"))
+
+    error = None
+    rate_limited = False
+    email = ""
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        if _auth_rate_limited(email):
+            error = "Too many attempts. Try again later."
+            rate_limited = True
+        else:
+            user = get_db().execute(
+                """
+                SELECT id, password_hash, email_verified_at
+                FROM users WHERE email = ?
+                """,
+                (email,),
+            ).fetchone()
+            if user is None or not check_password_hash(
+                user["password_hash"], password
+            ):
+                error = "Invalid email or password."
+                _record_auth_failure(email)
+            else:
+                # Flask's signed-cookie session has no server-side ID to rotate.
+                # Clearing it before login ensures the new cookie contains only the user ID.
+                session.clear()
+                session["user_id"] = int(user["id"])
+                if user["email_verified_at"] is None:
+                    return redirect(url_for("main.verify_email"))
+                return redirect(url_for("main.home"))
+
+    return render_template("login.html", error=error, email=email), (
+        429 if rate_limited else 400 if error else 200
+    )
+
+
+@bp.post("/logout")
+def logout():
+    """End the current browser session."""
+    session.clear()
+    return redirect(url_for("main.login"))
+
+
+@bp.get("/verify")
+@login_required
+def verify_email():
+    """Show the verification-pending page for the signed-in user."""
+    if g.user["email_verified_at"] is not None:
+        return redirect(url_for("main.home"))
+    return render_template(
+        "verify.html",
+        email=g.user["email"],
+        error=None,
+        allow_resend=True,
+    )
+
+
+@bp.get("/verify/<token>")
+def verify_email_token(token: str):
+    """Verify an account with a valid, unexpired, single-use token."""
+    database = get_db()
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    record = database.execute(
+        """
+        SELECT id, user_id, expires_at, used_at
+        FROM email_verification_tokens
+        WHERE token_hash = ?
+        """,
+        (token_hash,),
+    ).fetchone()
+    now = datetime.now(timezone.utc)
+    invalid_link = (
+        record is None
+        or record["used_at"] is not None
+        or _parse_utc_timestamp(record["expires_at"]) <= now
+    )
+    if invalid_link:
+        return render_template(
+            "verify.html",
+            email=None,
+            error="This verification link is invalid, expired, or already used.",
+            allow_resend=False,
+        ), 400
+
+    now_text = now.isoformat(timespec="microseconds")
+    cursor = database.execute(
+        """
+        UPDATE email_verification_tokens
+        SET used_at = ?
+        WHERE id = ? AND used_at IS NULL AND expires_at > ?
+        """,
+        (now_text, record["id"], now_text),
+    )
+    if cursor.rowcount != 1:
+        database.rollback()
+        return render_template(
+            "verify.html",
+            email=None,
+            error="This verification link is invalid, expired, or already used.",
+            allow_resend=False,
+        ), 400
+
+    database.execute(
+        """
+        UPDATE users
+        SET email_verified_at = COALESCE(email_verified_at, ?)
+        WHERE id = ?
+        """,
+        (now_text, record["user_id"]),
+    )
+    database.commit()
+
+    current_user_id = session.get("user_id")
+    if current_user_id == int(record["user_id"]):
+        return redirect(url_for("main.home"))
+    if current_user_id is not None:
+        session.clear()
+    return redirect(url_for("main.login"))
+
+
+@bp.post("/verify/resend")
+@login_required
+def resend_verification():
+    """Resend a verification email no more than once per minute per user."""
+    if g.user["email_verified_at"] is not None:
+        return redirect(url_for("main.home"))
+
+    user_id = int(g.user["id"])
+    email = str(g.user["email"])
+    try:
+        cooldown = _issue_verification_email(user_id, email)
+    except RuntimeError:
+        current_app.logger.error(
+            "Could not resend verification email for user %s", user_id
+        )
+        return render_template(
+            "verify.html",
+            email=email,
+            error="We could not send the verification email. Please try again later.",
+            allow_resend=True,
+        ), 503
+    if cooldown:
+        return render_template(
+            "verify.html",
+            email=email,
+            error=(
+                "Please wait before requesting another verification email."
+            ),
+            allow_resend=True,
+        ), 429
+    return redirect(url_for("main.verify_email"))
 
 
 @bp.get("/")
 def home():
     """Render the transaction and alert dashboard."""
+    response = _redirect_for_account()
+    if response is not None:
+        return response
     database = get_db()
-    if _get_setting(database, "onboarding_complete", "0") != "1":
-        step = int(_get_setting(database, "onboarding_step", "1"))
-        return redirect(url_for("main.onboarding", step=step))
-    return render_template("dashboard.html", dashboard=dashboard_snapshot(database))
+    user = g.user
+    return render_template(
+        "dashboard.html",
+        dashboard=dashboard_snapshot(database, int(user["id"])),
+        user_email=user["email"],
+    )
 
 
 @bp.route("/onboarding/<int:step>", methods=["GET", "POST"])
@@ -40,12 +489,13 @@ def onboarding(step: int):
     if step not in (1, 2, 3):
         abort(404)
 
+    response = _redirect_for_account(onboarding_step=step)
+    if response is not None:
+        return response
     database = get_db()
-    if _get_setting(database, "onboarding_complete", "0") == "1":
-        return redirect(url_for("main.home"))
-    current_step = int(_get_setting(database, "onboarding_step", "1"))
-    if step != current_step:
-        return redirect(url_for("main.onboarding", step=current_step))
+    user = g.user
+    user_id = int(user["id"])
+    current_step = int(user["onboarding_step"])
 
     error = None
     name = ""
@@ -53,7 +503,9 @@ def onboarding(step: int):
     whatsapp_number = ""
     if request.method == "POST":
         if step == 1:
-            _set_setting(database, "onboarding_step", "2")
+            database.execute(
+                "UPDATE users SET onboarding_step = 2 WHERE id = ?", (user_id,)
+            )
             database.commit()
             return redirect(url_for("main.onboarding", step=2))
         if step == 2:
@@ -80,10 +532,11 @@ def onboarding(step: int):
                     database.execute(
                         """
                         INSERT INTO contacts (
-                            name, telegram_chat_id, whatsapp_number
-                        ) VALUES (?, ?, ?)
+                            user_id, name, telegram_chat_id, whatsapp_number
+                        ) VALUES (?, ?, ?, ?)
                         """,
                         (
+                            user_id,
                             name,
                             telegram_chat_id or None,
                             whatsapp_number or None,
@@ -93,11 +546,24 @@ def onboarding(step: int):
                     database.rollback()
                     error = "That Telegram chat ID is already saved."
                 else:
-                    _set_setting(database, "onboarding_step", "3")
+                    database.execute(
+                        "UPDATE users SET onboarding_step = 3 WHERE id = ?",
+                        (user_id,),
+                    )
                     database.commit()
                     return redirect(url_for("main.onboarding", step=3))
         else:
-            _set_setting(database, "onboarding_complete", "1")
+            database.execute(
+                """
+                UPDATE users
+                SET onboarding_completed_at = ?
+                WHERE id = ?
+                """,
+                (
+                    datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    user_id,
+                ),
+            )
             database.commit()
             return redirect(url_for("main.home"))
 
@@ -112,17 +578,19 @@ def onboarding(step: int):
 
 
 @bp.get("/api/dashboard")
+@onboarded_required
 def dashboard_data():
     """Return fresh dashboard data while a demo scenario is replaying."""
-    return jsonify(dashboard_snapshot(get_db()))
+    return jsonify(dashboard_snapshot(get_db(), int(g.user["id"])))
 
 
 @bp.post("/demo/<scenario>")
+@onboarded_required
 def start_demo(scenario: str):
     """Start one accelerated scenario replay in a background thread."""
     manager = current_app.extensions["replay_manager"]
     try:
-        run_id = manager.start(scenario)
+        run_id = manager.start(scenario, int(g.user["id"]))
     except ValueError as error:
         return jsonify(error=str(error)), 404
     except RuntimeError as error:
@@ -131,6 +599,7 @@ def start_demo(scenario: str):
 
 
 @bp.get("/metrics")
+@onboarded_required
 def metrics():
     """Render the model and rule-baseline evaluation results."""
     from evaluate import evaluate_scenarios
@@ -150,8 +619,9 @@ def metrics():
             """
             SELECT id, scenario, risk_threshold, precision, recall, detection_delay,
                    status, started_at, completed_at
-            FROM demo_runs ORDER BY id DESC LIMIT 50
-            """
+            FROM demo_runs WHERE user_id = ? ORDER BY id DESC LIMIT 50
+            """,
+            (int(g.user["id"]),),
         )
     ]
     runs_by_id = {str(run["id"]): run for run in history}
@@ -167,12 +637,207 @@ def metrics():
     ), (503 if error else 200)
 
 
+@bp.route("/whatsapp/test", methods=["GET", "POST"])
+@onboarded_required
+def whatsapp_test():
+    """Send an approved WhatsApp template to one of this user's contacts."""
+    database = get_db()
+    user_id = int(g.user["id"])
+    contacts = [
+        dict(row)
+        for row in database.execute(
+            """
+            SELECT id, name, whatsapp_number FROM contacts
+            WHERE user_id = ? AND enabled = 1 AND whatsapp_number IS NOT NULL
+            ORDER BY priority, id
+            """,
+            (user_id,),
+        )
+    ]
+    credentials_configured = bool(
+        current_app.config.get("WHATSAPP_ACCESS_TOKEN")
+        and current_app.config.get("WHATSAPP_PHONE_NUMBER_ID")
+    )
+    error = None
+    success = None
+    status_code = 200
+
+    if request.method == "POST":
+        try:
+            contact_id = int(request.form.get("contact_id", ""))
+        except ValueError:
+            contact_id = 0
+        contact = next(
+            (item for item in contacts if item["id"] == contact_id), None
+        )
+        if contact is None:
+            error = "Choose a saved contact with a WhatsApp number."
+            status_code = 400
+        elif not credentials_configured:
+            error = (
+                "WhatsApp is not configured. Set the Meta access token and "
+                "phone number ID in .env."
+            )
+            status_code = 503
+        else:
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            transaction_data = {
+                "direction": "TEST",
+                "amount": 0.0,
+                "receiver": "Monetra demo messenger",
+            }
+            reason = "Delivery test only; no bank transaction occurred."
+            cursor = database.execute(
+                """
+                INSERT INTO transactions (
+                    user_id, timestamp, amount, direction, receiver,
+                    account_last4, risk_score, risk_reason, scenario
+                ) VALUES (?, ?, ?, 'debit', ?, '0000', 0, ?, 'whatsapp_test')
+                """,
+                (
+                    user_id,
+                    now,
+                    transaction_data["amount"],
+                    transaction_data["receiver"],
+                    reason,
+                ),
+            )
+            transaction_id = int(cursor.lastrowid)
+            alert_cursor = database.execute(
+                "INSERT INTO alerts (transaction_id, created_at) VALUES (?, ?)",
+                (transaction_id, now),
+            )
+            alert_id = int(alert_cursor.lastrowid)
+            database.commit()
+
+            notifier = WhatsAppNotifier(
+                access_token=str(current_app.config["WHATSAPP_ACCESS_TOKEN"]),
+                phone_number_id=str(
+                    current_app.config["WHATSAPP_PHONE_NUMBER_ID"]
+                ),
+                template_name=str(
+                    current_app.config["WHATSAPP_TEMPLATE_NAME"]
+                ),
+                template_language=str(
+                    current_app.config["WHATSAPP_TEMPLATE_LANGUAGE"]
+                ),
+                api_version=str(current_app.config["WHATSAPP_API_VERSION"]),
+            )
+            try:
+                notifier.send_alert(
+                    alert_id,
+                    transaction_data,
+                    Detection(0.0, reason, False),
+                    contact,
+                )
+            except RuntimeError:
+                current_app.logger.error(
+                    "WhatsApp test delivery failed for user %s, alert %s",
+                    user_id,
+                    alert_id,
+                )
+                error = (
+                    "Meta did not confirm the test message. Check the access "
+                    "token, phone number ID, approved template, and recipient "
+                    "opt-in."
+                )
+                status_code = 502
+            else:
+                success = (
+                    f"Meta accepted the test template for {contact['name']}. "
+                    f"Test alert #{alert_id} is ready for webhook replies."
+                )
+
+    recent_tests = [
+        dict(row)
+        for row in database.execute(
+            """
+            SELECT alerts.id, alerts.status, alerts.created_at
+            FROM alerts
+            JOIN transactions ON transactions.id = alerts.transaction_id
+            WHERE transactions.user_id = ?
+              AND transactions.scenario = 'whatsapp_test'
+            ORDER BY alerts.id DESC LIMIT 10
+            """,
+            (user_id,),
+        )
+    ]
+    return render_template(
+        "whatsapp_test.html",
+        contacts=contacts,
+        credentials_configured=credentials_configured,
+        error=error,
+        success=success,
+        recent_tests=recent_tests,
+    ), status_code
+
+
 @bp.get("/health")
 def health():
     """Report app and database availability."""
     get_db().execute("SELECT 1")
     return jsonify(status="ok")
 
+
+def _issue_verification_email(user_id: int, email: str) -> int | None:
+    """Create and send a 24-hour token, enforcing the per-user resend cooldown."""
+    database = get_db()
+    now = datetime.now(timezone.utc)
+    now_text = now.isoformat(timespec="microseconds")
+    database.execute("BEGIN IMMEDIATE")
+    last_token = database.execute(
+        """
+        SELECT created_at FROM email_verification_tokens
+        WHERE user_id = ? ORDER BY id DESC LIMIT 1
+        """,
+        (user_id,),
+    ).fetchone()
+    if last_token is not None:
+        elapsed = (now - _parse_utc_timestamp(last_token["created_at"])).total_seconds()
+        remaining = 60 - elapsed
+        if remaining > 0:
+            database.rollback()
+            return math.ceil(remaining)
+
+    database.execute(
+        """
+        UPDATE email_verification_tokens SET used_at = ?
+        WHERE user_id = ? AND used_at IS NULL
+        """,
+        (now_text, user_id),
+    )
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    database.execute(
+        """
+        INSERT INTO email_verification_tokens (
+            user_id, token_hash, expires_at, created_at
+        ) VALUES (?, ?, ?, ?)
+        """,
+        (
+            user_id,
+            token_hash,
+            (now + timedelta(hours=24)).isoformat(timespec="microseconds"),
+            now_text,
+        ),
+    )
+    database.commit()
+
+    verification_url = url_for(
+        "main.verify_email_token", token=token, _external=True
+    )
+    current_app.extensions["email_sender"].send_verification(
+        email, verification_url
+    )
+    return None
+
+
+def _parse_utc_timestamp(value: str) -> datetime:
+    """Parse an ISO timestamp and normalize it to UTC."""
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 @bp.post("/telegram/webhook")
 def telegram_webhook():
@@ -264,20 +929,3 @@ def whatsapp_webhook():
                     except ValueError:
                         continue
     return jsonify(status="ok")
-
-
-def _get_setting(database, key: str, default: str) -> str:
-    row = database.execute(
-        "SELECT value FROM app_settings WHERE key = ?", (key,)
-    ).fetchone()
-    return row["value"] if row else default
-
-
-def _set_setting(database, key: str, value: str) -> None:
-    database.execute(
-        """
-        INSERT INTO app_settings (key, value) VALUES (?, ?)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value
-        """,
-        (key, value),
-    )

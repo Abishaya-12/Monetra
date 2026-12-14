@@ -19,6 +19,29 @@ flowchart LR
     D --> W["Flask dashboard<br/>metrics and run history"]
 ```
 
+## Account and onboarding flow
+
+```mermaid
+flowchart TD
+    A[Sign up or sign in] --> B{Account email verified?}
+    B -->|No| C[Verification page]
+    C --> D{Email delivery}
+    D -->|Default| E[Link printed in application console]
+    D -->|SMTP configured| F[Link sent by email]
+    E --> G[Open one-time link<br/>Expires after 24 hours]
+    F --> G
+    G --> H{Onboarding complete?}
+    B -->|Yes| H
+    H -->|No| I[Step 1: Connect your inbox demo]
+    I --> J[Step 2: Add family contact]
+    J --> K[Step 3: Protection is ON]
+    K --> L[Dashboard]
+    H -->|Yes| L
+```
+
+Email verification is distinct from the inbox simulation in onboarding. The
+inbox step does not connect to Gmail or read email.
+
 ## Setup and run
 
 From the project directory, create a virtual environment and install dependencies:
@@ -30,13 +53,30 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
+Set `SECRET_KEY` in `.env` to a private, persistent random value. Generate one
+with:
+
+```powershell
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Copy the output into `SECRET_KEY=`. `FLASK_DEBUG=1` enables the temporary
+per-run fallback for local development; it invalidates sessions whenever the
+app restarts. For deployment, use `FLASK_DEBUG=0` and a persistent secret key.
+
 Start the app:
 
 ```powershell
 python run.py
 ```
 
-Open [http://127.0.0.1:5001](http://127.0.0.1:5001). On a fresh database, complete the three-step onboarding. The email consent screen is a mock; it does not sign in or connect to Gmail. The dashboard can replay **Normal week**, **Slow drain**, and **Shock transfer** in a background thread. The `/metrics` page compares Rules, Isolation Forest, and Hybrid, and retains replay results for side-by-side comparison.
+Open [http://127.0.0.1:5001](http://127.0.0.1:5001), create an account, and open the one-time verification link delivered by SMTP or printed in the terminal by default. Then complete the three-step onboarding. Step 1, **Connect your inbox (demo)**, is clearly a simulation and does not connect to Gmail. The dashboard can replay **Normal week**, **Slow drain**, and **Shock transfer** in a background thread. The `/metrics` page compares Rules, Isolation Forest, and Hybrid, and retains replay results for side-by-side comparison.
+
+Emails are normalized to lowercase and passwords must be at least 10 characters. Verification links expire after 24 hours and can be used once; resending is limited to once per minute. By default, `ConsoleEmailSender` does not send email: the verification page directs you to the application terminal, where the link is printed immediately. To deliver verification links by email, configure SMTP below.
+
+Browser POST requests require a CSRF token; the Telegram and WhatsApp webhooks instead validate their provider secrets/signatures. Session cookies are HttpOnly and SameSite=Lax, and Secure outside debug mode. Login and signup are limited to five failed attempts per email and IP in a rolling 15-minute window.
+
+Contacts, transactions, alerts, and replay history created for an account are scoped to that user. Existing database rows are preserved but remain unassigned and are not shown in user dashboards. Optional Gmail ingestion is not yet linked to an account; parsed Gmail rows remain unassigned.
 
 The detector's default risk threshold is `0.8`, configured in `app/config.py` and overridable with `RISK_THRESHOLD` in `.env`. Run the test suite with:
 
@@ -52,6 +92,10 @@ python scripts/demo.py
 
 ## Optional integrations
 
+### Verification email (SMTP)
+
+The default email sender prints verification links to the application terminal; it does not send email over the network. The verification page tells you when this mode is active. To deliver links through SMTP, set `SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM_EMAIL` in `.env`. Optionally set `SMTP_USERNAME` and `SMTP_PASSWORD` together. `SMTP_USE_TLS=1` enables STARTTLS. Keep SMTP credentials private. Email verification is required before onboarding and dashboard access.
+
 ### Telegram alerts
 
 Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` in `.env`, add a contact with a Telegram chat ID in onboarding, and configure Telegram to send callback updates to `/telegram/webhook` with the matching secret header. Without a bot token, Monetra uses console notifications.
@@ -61,6 +105,8 @@ Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` in `.env`, add a contact 
 Set `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, and `WHATSAPP_APP_SECRET` in `.env`. The optional template settings default to `WHATSAPP_TEMPLATE_NAME=monetra_alert`, `WHATSAPP_TEMPLATE_LANGUAGE=en`, and `WHATSAPP_API_VERSION=v21.0`. Create and get Meta approval for a WhatsApp message template named `monetra_alert` in the selected language. It must have five body text variables, in order: transaction direction (`{{1}}`), amount (`{{2}}`), receiver (`{{3}}`), risk score (`{{4}}`), and reason (`{{5}}`), followed by two quick-reply buttons labeled **Block** and **It's me**. The first button maps to the blocked callback and the second to confirmed.
 
 Add a WhatsApp number with its country code (digits only after saving) to a contact during onboarding. When both channels are configured, Monetra prefers WhatsApp for contacts with a WhatsApp number, then falls back to Telegram if that contact has a Telegram chat ID. Otherwise it uses the console.
+
+To test delivery, open **WhatsApp test** from the dashboard and send the preview to a saved WhatsApp contact who has opted in. This sends a real approved template through Meta Cloud API; it creates a clearly labelled test alert but does not make a bank transaction. The quick-reply status updates work when the signed webhook below is configured.
 
 Configure the Meta webhook callback URL as `https://<public-host>/whatsapp/webhook`, using `WHATSAPP_VERIFY_TOKEN` for verification, and subscribe to the `messages` field. For local testing, run the app with `python run.py`, start a tunnel with `ngrok http 5001`, and use the HTTPS forwarding URL from ngrok plus `/whatsapp/webhook` in the Meta webhook settings. Keep the Meta app secret and access token private; webhook POST requests are verified with `X-Hub-Signature-256`.
 
@@ -96,10 +142,11 @@ It evaluates thresholds from `0.50` to `0.95` in `0.05` increments, writes preci
 | Parsing, features, model, database, dashboard | Real local processing and SQLite persistence | Demo data is synthetic unless Gmail ingestion is separately enabled |
 | Telegram delivery | Real when bot token, webhook secret, and contact are configured | No message is sent without those credentials |
 | WhatsApp delivery | Real Meta Cloud API template delivery when credentials and an approved template are configured | Requires a verified webhook and WhatsApp contact number |
-| Gmail ingestion | Optional real read-only Gmail API polling after OAuth setup | The onboarding email Connect step is still a mock |
+| Gmail ingestion | Optional real read-only Gmail API polling after OAuth setup | The onboarding inbox step is still a simulation |
 | Voice escalation | Real Twilio call when configured; otherwise log-only | Default provider logs a text-to-speech message and makes no call |
 | Bank emails | Synthetic scenario messages by default | No bank connection is provided |
-| Login and onboarding email connection | Simulated | No real login or Gmail connection is built into onboarding |
+| Account signup, password login, logout, and email verification | Real local accounts, password hashes, and single-use verification tokens; SMTP delivers verification emails when configured | By default, the verification link is printed to the application console; password recovery is not implemented |
+| Onboarding inbox step | Simulated | “Connect your inbox (demo)” does not authenticate, connect to Gmail, or read email |
 | Bank hold | Not implemented | Future scope; Monetra cannot block or reverse a bank transaction |
 
 ## Limitations

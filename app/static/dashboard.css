@@ -133,6 +133,18 @@ h2 {
   font-weight: 700;
 }
 
+.logout-form {
+  margin: 0;
+}
+
+.logout-button {
+  padding: 7px 10px;
+  color: #147671;
+  background: #fff;
+  border-color: #dce5eb;
+  font-size: 11px;
+}
+
 .demo-panel,
 .panel {
   background: #fff;
@@ -210,6 +222,56 @@ button:disabled {
 
 .panel {
   padding: 19px 20px;
+}
+
+.whatsapp-chat {
+  margin: 14px 0;
+  padding: 16px;
+  background: #f0f4f2;
+  border-radius: 10px;
+}
+
+.whatsapp-bubble {
+  max-width: 34rem;
+  margin-left: auto;
+  padding: 13px 15px;
+  background: #d9fdd3;
+  border-radius: 12px 12px 3px 12px;
+  color: #263b32;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.whatsapp-bubble p {
+  margin: 7px 0 0;
+}
+
+.whatsapp-quick-replies {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.whatsapp-quick-replies span {
+  flex: 1;
+  padding: 7px;
+  color: #13766f;
+  background: #fff;
+  border-radius: 6px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.success-panel {
+  margin-bottom: 20px;
+  color: #17653f;
+  background: #effaf3;
+  border-color: #ccebd6;
+}
+
+.success-panel p {
+  margin: 0;
 }
 
 .panel-heading {
@@ -715,7 +777,8 @@ footer {
   font-weight: 700;
 }
 
-.contact-form input {
+.contact-form input,
+.contact-form select {
   width: 100%;
   min-height: 42px;
   padding: 9px 11px;
@@ -727,7 +790,8 @@ footer {
   font-size: 12px;
 }
 
-.contact-form input:focus {
+.contact-form input:focus,
+.contact-form select:focus {
   outline: 3px solid #d5efec;
   border-color: #58a69f;
 }
@@ -769,9 +833,25 @@ footer {
 
 @media (max-width: 480px) {
   .topbar {
-    gap: 15px;
+    gap: 10px;
     padding-right: 14px;
     padding-left: 14px;
+  }
+
+  .topbar nav {
+    gap: 12px;
+  }
+
+  .topbar nav a {
+    font-size: 11px;
+  }
+
+  .service-indicator {
+    display: none;
+  }
+
+  .logout-form {
+    margin-left: auto;
   }
 
   .page-shell {

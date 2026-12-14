@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Monetra | Verify email</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+  </head>
+  <body class="onboarding-page">
+    <header class="topbar onboarding-topbar">
+      <a class="brand" href="{{ url_for('main.verify_email') }}">Monetra</a>
+      {% if allow_resend %}
+        <form class="logout-form" method="post" action="{{ url_for('main.logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="logout-button" type="submit">Sign out</button>
+        </form>
+      {% else %}
+        <span class="service-indicator"><span></span> Account verification</span>
+      {% endif %}
+    </header>
+    <main class="onboarding-shell">
+      <section class="onboarding-card">
+        {% if error %}
+          <p class="form-error" role="alert">{{ error }}</p>
+          <p class="eyebrow">ACCOUNT VERIFICATION</p>
+          <h1>Verification link unavailable</h1>
+          <p class="onboarding-lead">Request a fresh link or return to sign in.</p>
+        {% else %}
+          <p class="eyebrow">ACCOUNT VERIFICATION</p>
+          <h1>Check your inbox</h1>
+          {% if console_email_mode %}
+            <p class="onboarding-lead">
+              Local demo mode does not send email. Check the terminal running
+              Monetra for the verification link for <strong>{{ email }}</strong>.
+              The link expires in 24 hours and can only be used once.
+            </p>
+          {% else %}
+            <p class="onboarding-lead">
+              We sent a verification link to <strong>{{ email }}</strong>.
+              The link expires in 24 hours and can only be used once.
+            </p>
+          {% endif %}
+        {% endif %}
+        {% if allow_resend %}
+          <form method="post" action="{{ url_for('main.resend_verification') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="onboarding-primary" type="submit">Resend verification email</button>
+          </form>
+          <p class="onboarding-footnote">For security, you can request a new link once every 60 seconds.</p>
+        {% else %}
+          <a class="text-link" href="{{ url_for('main.login') }}">Return to sign in</a>
+        {% endif %}
+      </section>
+    </main>
+  </body>
+</html>

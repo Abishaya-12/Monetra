@@ -123,7 +123,7 @@ def _load_transactions(scenario: str) -> list[dict[str, object]]:
     return transactions
 
 
-def dashboard_snapshot(database: sqlite3.Connection) -> dict[str, Any]:
+def dashboard_snapshot(database: sqlite3.Connection, user_id: int) -> dict[str, Any]:
     """Return recent transactions, alerts, and run state for the dashboard."""
     transactions = [
         dict(row)
@@ -135,8 +135,10 @@ def dashboard_snapshot(database: sqlite3.Connection) -> dict[str, Any]:
                     WHERE a.transaction_id = t.id ORDER BY a.id DESC LIMIT 1)
                        AS alert_status
             FROM transactions t
+            WHERE t.user_id = ?
             ORDER BY t.id DESC LIMIT 50
-            """
+            """,
+            (user_id,),
         )
     ]
     alerts = [
@@ -146,16 +148,19 @@ def dashboard_snapshot(database: sqlite3.Connection) -> dict[str, Any]:
             SELECT a.id, a.created_at, a.status, t.timestamp,
                    t.amount, t.direction, t.receiver, t.risk_score, t.risk_reason
             FROM alerts a JOIN transactions t ON t.id = a.transaction_id
+            WHERE t.user_id = ?
             ORDER BY a.id DESC LIMIT 25
-            """
+            """,
+            (user_id,),
         )
     ]
     latest_run = database.execute(
         """
         SELECT id, scenario, risk_threshold, precision, recall, detection_delay,
                status, started_at, completed_at, error
-        FROM demo_runs ORDER BY id DESC LIMIT 1
-        """
+        FROM demo_runs WHERE user_id = ? ORDER BY id DESC LIMIT 1
+        """,
+        (user_id,),
     ).fetchone()
     return {
         "transactions": transactions,
@@ -183,7 +188,7 @@ class ReplayManager:
         self.alert_dispatcher = alert_dispatcher or AlertDispatcher(database_path)
         self.risk_threshold = risk_threshold
 
-    def start(self, scenario: str) -> int:
+    def start(self, scenario: str, user_id: int) -> int:
         """Start a scenario replay and return its run ID."""
         if scenario not in SCENARIOS:
             raise ValueError(f"Unknown scenario: {scenario}")
@@ -191,7 +196,11 @@ class ReplayManager:
         with closing(sqlite3.connect(self.database_path)) as database:
             database.execute("BEGIN IMMEDIATE")
             active_run = database.execute(
-                "SELECT id FROM demo_runs WHERE status = 'running' LIMIT 1"
+                """
+                SELECT id FROM demo_runs
+                WHERE user_id = ? AND status = 'running' LIMIT 1
+                """,
+                (user_id,),
             ).fetchone()
             if active_run:
                 database.rollback()
@@ -199,10 +208,11 @@ class ReplayManager:
 
             cursor = database.execute(
                 """
-                INSERT INTO demo_runs (scenario, risk_threshold, started_at)
-                VALUES (?, ?, ?)
+                INSERT INTO demo_runs (user_id, scenario, risk_threshold, started_at)
+                VALUES (?, ?, ?, ?)
                 """,
                 (
+                    user_id,
                     scenario,
                     self.risk_threshold,
                     datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -213,7 +223,7 @@ class ReplayManager:
 
         worker = threading.Thread(
             target=self._replay,
-            args=(run_id, scenario),
+            args=(run_id, scenario, user_id),
             name=f"scenario-replay-{run_id}",
             daemon=True,
         )
@@ -224,7 +234,7 @@ class ReplayManager:
             raise
         return run_id
 
-    def _replay(self, run_id: int, scenario: str) -> None:
+    def _replay(self, run_id: int, scenario: str, user_id: int) -> None:
         try:
             normal_transactions = _load_transactions("normal_week")
             training_features = build_features(normal_transactions)
@@ -250,11 +260,13 @@ class ReplayManager:
                     cursor = database.execute(
                         """
                         INSERT INTO transactions (
-                            timestamp, amount, direction, receiver, account_last4,
-                            risk_score, risk_reason, scenario, demo_run_id
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            user_id, timestamp, amount, direction, receiver,
+                            account_last4, risk_score, risk_reason, scenario,
+                            demo_run_id
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
+                            user_id,
                             transaction["timestamp"],
                             transaction["amount"],
                             transaction["direction"],

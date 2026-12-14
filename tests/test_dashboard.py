@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import create_app
+from tests.helpers import csrf_post
 
 
 class DashboardTests(unittest.TestCase):
@@ -23,12 +24,32 @@ class DashboardTests(unittest.TestCase):
                 "DEMO_REPLAY_INTERVAL_SECONDS": 0,
             }
         )
+        self.client = self.app.test_client()
+        email = "dashboard@example.com"
+        password = "long-password"
+        csrf_post(
+            self.client,
+            "/signup", data={"email": email, "password": password}
+        )
+        csrf_post(
+            self.client, "/login", data={"email": email, "password": password}
+        )
+        with self.client.session_transaction() as user_session:
+            self.user_id = user_session["user_id"]
         with closing(sqlite3.connect(self.database_path)) as database:
             database.execute(
-                "INSERT INTO app_settings (key, value) VALUES ('onboarding_complete', '1')"
+                """
+                UPDATE users
+                SET email_verified_at = ?, onboarding_completed_at = ?
+                WHERE id = ?
+                """,
+                (
+                    "2026-01-01T00:00:00+00:00",
+                    "2026-01-01T00:00:00+00:00",
+                    self.user_id,
+                ),
             )
             database.commit()
-        self.client = self.app.test_client()
 
     def test_dashboard_and_metrics_pages_render(self):
         dashboard = self.client.get("/")
@@ -49,12 +70,13 @@ class DashboardTests(unittest.TestCase):
             database.executemany(
                 """
                 INSERT INTO demo_runs (
-                    scenario, risk_threshold, precision, recall, detection_delay,
-                    status, started_at
-                ) VALUES (?, ?, ?, ?, ?, 'completed', ?)
+                    user_id, scenario, risk_threshold, precision, recall,
+                    detection_delay, status, started_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'completed', ?)
                 """,
                 (
                     (
+                        self.user_id,
                         "slow_drain",
                         0.6,
                         0.8,
@@ -63,6 +85,7 @@ class DashboardTests(unittest.TestCase):
                         "2026-01-01T10:00:00+00:00",
                     ),
                     (
+                        self.user_id,
                         "shock_transfer",
                         0.8,
                         1.0,
@@ -92,6 +115,38 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(b"15.0 min", response.data)
         self.assertIn(b"1.000", response.data)
 
+    def test_dashboard_hides_transactions_owned_by_another_user(self):
+        with closing(sqlite3.connect(self.database_path)) as database:
+            other_user = database.execute(
+                """
+                INSERT INTO users (email, password_hash, created_at)
+                VALUES ('other@example.com', 'unused-hash', '2026-01-01T00:00:00+00:00')
+                """
+            )
+            other_user_id = int(other_user.lastrowid)
+            for user_id, receiver in (
+                (self.user_id, "My transaction"),
+                (other_user_id, "Other transaction"),
+            ):
+                database.execute(
+                    """
+                    INSERT INTO transactions (
+                        user_id, timestamp, amount, direction, receiver,
+                        account_last4
+                    ) VALUES (?, '2026-01-01T10:00:00+00:00', 50, 'debit', ?, '1234')
+                    """,
+                    (user_id, receiver),
+                )
+            database.commit()
+
+        response = self.client.get("/api/dashboard")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [row["receiver"] for row in response.get_json()["transactions"]],
+            ["My transaction"],
+        )
+
     def test_scenario_replays_in_background_and_populates_alerts(self):
         class NoEscalationTimer:
             def __init__(self, _interval, _function, args):
@@ -102,7 +157,7 @@ class DashboardTests(unittest.TestCase):
                 return None
 
         with patch("app.alerts.Timer", NoEscalationTimer):
-            response = self.client.post("/demo/shock_transfer")
+            response = csrf_post(self.client, "/demo/shock_transfer")
             self.assertEqual(response.status_code, 202)
             run_id = response.get_json()["run_id"]
 
@@ -211,18 +266,31 @@ class DashboardTests(unittest.TestCase):
                 """
             ).fetchone()
         self.assertTrue(
-            {"risk_score", "risk_reason", "scenario", "demo_run_id"} <= columns
+            {
+                "user_id",
+                "risk_score",
+                "risk_reason",
+                "scenario",
+                "demo_run_id",
+            }
+            <= columns
         )
         self.assertEqual(row, (50.0, 0.0, "live"))
         self.assertIsNotNone(run_table)
         self.assertTrue(
-            {"risk_threshold", "precision", "recall", "detection_delay"}
+            {
+                "user_id",
+                "risk_threshold",
+                "precision",
+                "recall",
+                "detection_delay",
+            }
             <= run_columns
         )
         self.assertIsNotNone(gmail_table)
 
     def test_unknown_scenario_returns_not_found(self):
-        response = self.client.post("/demo/not-a-scenario")
+        response = csrf_post(self.client, "/demo/not-a-scenario")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.get_json()["error"], "Unknown scenario: not-a-scenario")
 

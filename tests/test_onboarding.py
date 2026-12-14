@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from app import create_app
+from tests.helpers import csrf_post
 
 
 class OnboardingTests(unittest.TestCase):
@@ -18,6 +19,24 @@ class OnboardingTests(unittest.TestCase):
             {"TESTING": True, "DATABASE": str(self.database_path)}
         )
         self.client = self.app.test_client()
+        csrf_post(
+            self.client,
+            "/signup",
+            data={"email": "alex@example.com", "password": "long-password"},
+        )
+        csrf_post(
+            self.client,
+            "/login",
+            data={"email": "alex@example.com", "password": "long-password"},
+        )
+        with self.client.session_transaction() as user_session:
+            self.user_id = user_session["user_id"]
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.execute(
+                "UPDATE users SET email_verified_at = ? WHERE id = ?",
+                ("2026-01-01T00:00:00+00:00", self.user_id),
+            )
+            database.commit()
 
     def test_onboarding_collects_contact_before_showing_dashboard(self):
         response = self.client.get("/")
@@ -26,14 +45,17 @@ class OnboardingTests(unittest.TestCase):
 
         consent = self.client.get("/onboarding/1")
         self.assertEqual(consent.status_code, 200)
-        self.assertIn(b"Connect your email", consent.data)
+        self.assertIn(b"Connect your inbox (demo)", consent.data)
+        self.assertIn(b"Inbox connection simulation", consent.data)
+        self.assertIn(b"does not connect an inbox", consent.data)
         self.assertIn(b"will not sign in, connect to Gmail, or read any email", consent.data)
 
-        response = self.client.post("/onboarding/1")
+        response = csrf_post(self.client, "/onboarding/1")
         self.assertEqual(response.headers["Location"], "/onboarding/2")
         self.assertIn(b"WhatsApp number", self.client.get("/onboarding/2").data)
 
-        invalid_contact = self.client.post(
+        invalid_contact = csrf_post(
+            self.client,
             "/onboarding/2",
             data={"name": "Alex", "telegram_chat_id": ""},
         )
@@ -43,7 +65,8 @@ class OnboardingTests(unittest.TestCase):
             invalid_contact.data,
         )
 
-        response = self.client.post(
+        response = csrf_post(
+            self.client,
             "/onboarding/2",
             data={"name": "Alex", "telegram_chat_id": "123456789"},
         )
@@ -53,24 +76,30 @@ class OnboardingTests(unittest.TestCase):
 
         with closing(sqlite3.connect(self.database_path)) as database:
             contact = database.execute(
-                "SELECT name, telegram_chat_id FROM contacts"
+                "SELECT name, telegram_chat_id FROM contacts WHERE user_id = ?",
+                (self.user_id,),
             ).fetchone()
             complete = database.execute(
-                "SELECT value FROM app_settings WHERE key = 'onboarding_complete'"
+                "SELECT onboarding_completed_at FROM users WHERE id = ?",
+                (self.user_id,),
             ).fetchone()
         self.assertEqual(contact, ("Alex", "123456789"))
-        self.assertIsNone(complete)
+        self.assertIsNone(complete[0])
 
-        response = self.client.post("/onboarding/3")
+        response = csrf_post(self.client, "/onboarding/3")
         self.assertEqual(response.headers["Location"], "/")
         with closing(sqlite3.connect(self.database_path)) as database:
             complete = database.execute(
-                "SELECT value FROM app_settings WHERE key = 'onboarding_complete'"
-            ).fetchone()
-        self.assertEqual(complete, ("1",))
+                "SELECT onboarding_completed_at FROM users WHERE id = ?",
+                (self.user_id,),
+            ).fetchone()[0]
+        self.assertTrue(complete)
         dashboard = self.client.get("/")
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b"Risk over time", dashboard.data)
+        completed_setup = self.client.get("/onboarding/1")
+        self.assertEqual(completed_setup.status_code, 302)
+        self.assertEqual(completed_setup.headers["Location"], "/")
 
     def test_onboarding_accepts_telegram_whatsapp_or_both(self):
         cases = (
@@ -98,8 +127,34 @@ class OnboardingTests(unittest.TestCase):
                     {"TESTING": True, "DATABASE": str(database_path)}
                 )
                 client = app.test_client()
-                client.post("/onboarding/1")
-                response = client.post(
+                csrf_post(
+                    client,
+                    "/signup",
+                    data={
+                        "email": f"{suffix}@example.com",
+                        "password": "long-password",
+                    },
+                )
+                csrf_post(
+                    client,
+                    "/login",
+                    data={
+                        "email": f"{suffix}@example.com",
+                        "password": "long-password",
+                    },
+                )
+                with closing(sqlite3.connect(database_path)) as database:
+                    database.execute(
+                        """
+                        UPDATE users SET email_verified_at = ?
+                        WHERE email = ?
+                        """,
+                        ("2026-01-01T00:00:00+00:00", f"{suffix}@example.com"),
+                    )
+                    database.commit()
+                csrf_post(client, "/onboarding/1")
+                response = csrf_post(
+                    client,
                     "/onboarding/2",
                     data={"name": "Alex", **contact_fields},
                 )
@@ -109,14 +164,19 @@ class OnboardingTests(unittest.TestCase):
                     contact = database.execute(
                         """
                         SELECT telegram_chat_id, whatsapp_number FROM contacts
-                        """
+                        WHERE user_id = (
+                            SELECT id FROM users WHERE email = ?
+                        )
+                        """,
+                        (f"{suffix}@example.com",),
                     ).fetchone()
                 self.assertEqual(contact, (expected_telegram, expected_whatsapp))
 
     def test_onboarding_rejects_invalid_whatsapp_number(self):
-        self.client.post("/onboarding/1")
+        csrf_post(self.client, "/onboarding/1")
 
-        response = self.client.post(
+        response = csrf_post(
+            self.client,
             "/onboarding/2",
             data={"name": "Alex", "whatsapp_number": "+91 12abc"},
         )
@@ -132,16 +192,18 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/onboarding/1")
 
-        self.client.post("/onboarding/1")
+        csrf_post(self.client, "/onboarding/1")
         with closing(sqlite3.connect(self.database_path)) as database:
             database.execute(
                 """
-                INSERT INTO contacts (name, telegram_chat_id)
-                VALUES ('Existing contact', '123456789')
-                """
+                INSERT INTO contacts (user_id, name, telegram_chat_id)
+                VALUES (?, 'Existing contact', '123456789')
+                """,
+                (self.user_id,),
             )
             database.commit()
-        duplicate = self.client.post(
+        duplicate = csrf_post(
+            self.client,
             "/onboarding/2",
             data={"name": "Alex", "telegram_chat_id": "123456789"},
         )
@@ -151,10 +213,11 @@ class OnboardingTests(unittest.TestCase):
         with closing(sqlite3.connect(self.database_path)) as database:
             count = database.execute("SELECT COUNT(*) FROM contacts").fetchone()[0]
             step = database.execute(
-                "SELECT value FROM app_settings WHERE key = 'onboarding_step'"
+                "SELECT onboarding_step FROM users WHERE id = ?",
+                (self.user_id,),
             ).fetchone()[0]
         self.assertEqual(count, 1)
-        self.assertEqual(step, "2")
+        self.assertEqual(step, 2)
 
 
 if __name__ == "__main__":

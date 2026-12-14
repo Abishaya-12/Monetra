@@ -431,7 +431,15 @@ class AlertDispatcher:
         )
         alert_id = int(cursor.lastrowid)
         contact_cursor = database.execute(
-            "SELECT * FROM contacts WHERE enabled = 1 ORDER BY priority, id"
+            """
+            SELECT * FROM contacts
+            WHERE enabled = 1
+              AND user_id IS (
+                  SELECT user_id FROM transactions WHERE id = ?
+              )
+            ORDER BY priority, id
+            """,
+            (transaction_id,),
         )
         contact_columns = [column[0] for column in contact_cursor.description]
         contacts = [

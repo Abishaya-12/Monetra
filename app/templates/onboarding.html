@@ -10,6 +10,10 @@
     <header class="topbar onboarding-topbar">
       <a class="brand" href="{{ url_for('main.onboarding', step=step) }}">Monetra</a>
       <span class="service-indicator"><span></span> Private demo setup</span>
+      <form class="logout-form" method="post" action="{{ url_for('main.logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="logout-button" type="submit">Sign out</button>
+      </form>
     </header>
     <main class="onboarding-shell">
       <div class="onboarding-progress" aria-label="Setup progress">
@@ -17,7 +21,7 @@
           <div class="progress-step {{ 'current' if number == step else ('done' if number < step else '') }}">
             <span>{{ "✓" if number < step else number }}</span>
             <small>
-              {% if number == 1 %}Email{% elif number == 2 %}Family contact{% else %}Protection{% endif %}
+              {% if number == 1 %}Inbox demo{% elif number == 2 %}Family contact{% else %}Protection{% endif %}
             </small>
           </div>
           {% if number < 3 %}<div class="progress-line {{ 'done' if number < step else '' }}"></div>{% endif %}
@@ -31,24 +35,26 @@
 
         {% if step == 1 %}
           <p class="eyebrow">STEP 1 OF 3</p>
-          <h1>Connect your email</h1>
-          <p class="onboarding-lead">Review this demo consent screen before you continue.</p>
+          <h1>Connect your inbox (demo)</h1>
+          <p class="onboarding-lead">Review this inbox simulation before you continue.</p>
           <div class="mock-consent">
             <div class="consent-icon" aria-hidden="true">@</div>
             <div>
-              <strong>Mock email connection</strong>
+              <strong>Inbox connection simulation</strong>
               <p>This is a simulation only. Monetra will not sign in, connect to Gmail, or read any email.</p>
             </div>
           </div>
           <form method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button class="onboarding-primary" type="submit">Connect</button>
           </form>
-          <p class="onboarding-footnote">The Connect button only advances this demo setup.</p>
+          <p class="onboarding-footnote">Simulation only: Connect advances this demo setup and does not connect an inbox.</p>
         {% elif step == 2 %}
           <p class="eyebrow">STEP 2 OF 3</p>
           <h1>Add family contact</h1>
           <p class="onboarding-lead">Choose who should receive an alert if a transaction looks unusual.</p>
           <form method="post" class="contact-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <label for="contact-name">Contact name</label>
             <input id="contact-name" name="name" type="text" autocomplete="name" value="{{ name }}" required>
             <label for="telegram-chat-id">Telegram chat ID</label>
@@ -64,6 +70,7 @@
           <h1>Protection is ON</h1>
           <p class="onboarding-lead">Your Monetra demo is ready. You can now review transactions and replay scenarios.</p>
           <form method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button class="onboarding-primary" type="submit">Go to dashboard</button>
           </form>
         {% endif %}

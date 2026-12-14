@@ -32,12 +32,24 @@ def init_db(app: Flask) -> None:
     with closing(sqlite3.connect(database_path)) as database:
         database.execute("PRAGMA foreign_keys = ON")
         database.executescript(schema_path.read_text(encoding="utf-8"))
+        _migrate_users(database)
         _migrate_contacts(database)
+        _ensure_column(
+            database, "transactions", "user_id", "INTEGER REFERENCES users(id)"
+        )
+        _ensure_column(
+            database, "demo_runs", "user_id", "INTEGER REFERENCES users(id)"
+        )
+        _ensure_column(
+            database, "contacts", "user_id", "INTEGER REFERENCES users(id)"
+        )
+        # Keep CHECK constraints in schema.sql; ALTER TABLE migrations can fail
+        # when adding them to populated legacy tables.
         _ensure_column(
             database,
             "demo_runs",
             "risk_threshold",
-            "REAL NOT NULL DEFAULT 0.8 CHECK (risk_threshold BETWEEN 0 AND 1)",
+            "REAL NOT NULL DEFAULT 0.8",
         )
         _ensure_column(database, "demo_runs", "precision", "REAL")
         _ensure_column(database, "demo_runs", "recall", "REAL")
@@ -46,7 +58,7 @@ def init_db(app: Flask) -> None:
             database,
             "transactions",
             "risk_score",
-            "REAL NOT NULL DEFAULT 0 CHECK (risk_score BETWEEN 0 AND 1)",
+            "REAL NOT NULL DEFAULT 0",
         )
         _ensure_column(
             database, "transactions", "risk_reason", "TEXT NOT NULL DEFAULT ''"
@@ -60,26 +72,51 @@ def init_db(app: Flask) -> None:
     app.teardown_appcontext(close_db)
 
 
+def _migrate_users(database: sqlite3.Connection) -> None:
+    """Add per-user onboarding progress to databases with an earlier users table."""
+    _ensure_column(database, "users", "onboarding_step", "INTEGER NOT NULL DEFAULT 1")
+
+
 def _migrate_contacts(database: sqlite3.Connection) -> None:
-    """Rebuild the legacy Telegram-only contacts table without losing rows."""
+    """Rebuild contacts to support per-user Telegram and WhatsApp channels."""
     columns = {
         row[1]: row
         for row in database.execute("PRAGMA table_info(contacts)")
     }
-    if "whatsapp_number" in columns and not columns["telegram_chat_id"][3]:
+    single_column_telegram_unique = any(
+        index[2]
+        and [
+            info[2]
+            for info in database.execute(f"PRAGMA index_info({index[1]})")
+        ]
+        == ["telegram_chat_id"]
+        for index in database.execute("PRAGMA index_list(contacts)")
+    )
+    if (
+        "whatsapp_number" in columns
+        and not columns["telegram_chat_id"][3]
+        and "user_id" in columns
+        and not single_column_telegram_unique
+    ):
         return
 
+    user_id = "user_id" if "user_id" in columns else "NULL"
+    whatsapp_number = (
+        "whatsapp_number" if "whatsapp_number" in columns else "NULL"
+    )
     database.execute("BEGIN IMMEDIATE")
     try:
         database.execute(
             """
             CREATE TABLE contacts_new (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id),
                 name TEXT NOT NULL,
-                telegram_chat_id TEXT UNIQUE,
+                telegram_chat_id TEXT,
                 whatsapp_number TEXT,
                 priority INTEGER NOT NULL DEFAULT 1 CHECK (priority > 0),
                 enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                UNIQUE (user_id, telegram_chat_id),
                 CHECK (
                     (telegram_chat_id IS NOT NULL
                         AND length(trim(telegram_chat_id)) > 0)
@@ -95,11 +132,13 @@ def _migrate_contacts(database: sqlite3.Connection) -> None:
             """
         )
         database.execute(
-            """
+            f"""
             INSERT INTO contacts_new (
-                id, name, telegram_chat_id, whatsapp_number, priority, enabled
+                id, user_id, name, telegram_chat_id, whatsapp_number, priority,
+                enabled
             )
-            SELECT id, name, telegram_chat_id, NULL, priority, enabled
+            SELECT id, {user_id}, name, telegram_chat_id, {whatsapp_number},
+                   priority, enabled
             FROM contacts
             """
         )

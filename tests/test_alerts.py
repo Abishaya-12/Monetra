@@ -134,6 +134,65 @@ class AlertTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(status, "escalated")
 
+    def test_alert_dispatch_only_uses_contacts_owned_by_transaction_user(self):
+        with closing(sqlite3.connect(self.database_path)) as database:
+            first_user = database.execute(
+                """
+                INSERT INTO users (email, password_hash, created_at)
+                VALUES ('first@example.com', 'unused-hash', '2026-01-01T00:00:00+00:00')
+                """
+            )
+            second_user = database.execute(
+                """
+                INSERT INTO users (email, password_hash, created_at)
+                VALUES ('second@example.com', 'unused-hash', '2026-01-01T00:00:00+00:00')
+                """
+            )
+            transaction = database.execute(
+                """
+                INSERT INTO transactions (
+                    user_id, timestamp, amount, direction, receiver, account_last4
+                ) VALUES (?, '2026-01-01T10:00:00+00:00', 50, 'debit', 'Shop', '1234')
+                """,
+                (int(first_user.lastrowid),),
+            )
+            database.executemany(
+                """
+                INSERT INTO contacts (user_id, name, telegram_chat_id)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    (int(first_user.lastrowid), "Owner", "111"),
+                    (int(second_user.lastrowid), "Other user", "222"),
+                ),
+            )
+            database.commit()
+
+        notifier = _RecordingNotifier()
+        dispatcher = AlertDispatcher(
+            self.database_path,
+            notifier=notifier,
+            response_timeout_seconds=0,
+        )
+
+        class NoopTimer:
+            def __init__(self, _interval, _function, args):
+                self.daemon = False
+
+            def start(self):
+                return None
+
+        with closing(sqlite3.connect(self.database_path)) as database:
+            with patch("app.alerts.Timer", NoopTimer):
+                dispatcher.dispatch(
+                    database,
+                    int(transaction.lastrowid),
+                    {"amount": 50, "direction": "debit", "receiver": "Shop"},
+                    Detection(0.9, "Unusual transaction pattern", True),
+                )
+
+        self.assertEqual(notifier.deliveries[0][1], "Owner")
+
     def test_alert_escalates_at_twenty_seconds_using_a_mock_clock(self):
         transaction_id = self._create_transaction_and_contacts()
         clock = Mock()
