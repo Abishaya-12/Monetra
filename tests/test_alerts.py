@@ -1,11 +1,13 @@
 """Tests for alert delivery and Telegram response handling."""
 
+import io
 import json
 import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from urllib.error import HTTPError
 from unittest.mock import Mock, patch
 
 from app import create_app
@@ -15,6 +17,8 @@ from app.alerts import (
     Notifier,
     TelegramNotifier,
     TwilioVoiceProvider,
+    WhatsAppNotifier,
+    create_alert_dispatcher,
     update_alert_status,
 )
 from app.detector import Detection
@@ -233,6 +237,169 @@ class AlertTests(unittest.TestCase):
             [button["callback_data"] for button in buttons],
             ["alert:7:blocked", "alert:7:confirmed"],
         )
+
+    def test_whatsapp_message_uses_template_and_sanitized_parameters(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def read(self):
+                return b'{"messages": [{"id": "wamid.test"}]}'
+
+        notifier = WhatsAppNotifier(
+            "secret-token",
+            "123456789",
+            template_name="monetra_alert",
+            template_language="en",
+            api_version="v21.0",
+        )
+        with patch("app.alerts.urlopen", return_value=FakeResponse()) as urlopen_mock:
+            notifier.send_alert(
+                17,
+                {
+                    "direction": "debit",
+                    "amount": 1250,
+                    "receiver": "New\t  receiver\nname",
+                },
+                Detection(0.87, "Risk    reason\nwith\ttabs" + "x" * 300, True),
+                {"whatsapp_number": "919876543210"},
+            )
+
+        request = urlopen_mock.call_args.args[0]
+        self.assertEqual(
+            request.full_url,
+            "https://graph.facebook.com/v21.0/123456789/messages",
+        )
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret-token")
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        payload = json.loads(request.data)
+        self.assertEqual(payload["messaging_product"], "whatsapp")
+        self.assertEqual(payload["to"], "919876543210")
+        self.assertEqual(payload["type"], "template")
+        template = payload["template"]
+        self.assertEqual(template["name"], "monetra_alert")
+        self.assertEqual(template["language"], {"code": "en"})
+        components = template["components"]
+        body_parameters = components[0]["parameters"]
+        values = [parameter["text"] for parameter in body_parameters]
+        self.assertEqual(values[:4], ["debit", "1250", "New receiver name", "0.87"])
+        self.assertEqual(len(values[4]), 240)
+        self.assertTrue(
+            all(
+                not any(character in value for character in "\r\n\t")
+                and "    " not in value
+                for value in values
+            )
+        )
+        self.assertEqual(
+            [component["parameters"][0]["payload"] for component in components[1:]],
+            ["alert:17:blocked", "alert:17:confirmed"],
+        )
+        self.assertEqual(
+            [component["index"] for component in components[1:]], ["0", "1"]
+        )
+
+    def test_whatsapp_notifier_rejects_missing_contact_http_errors_and_bad_responses(self):
+        notifier = WhatsAppNotifier("secret-token", "123456789")
+        transaction = {"direction": "debit", "amount": 50, "receiver": "Shop"}
+        detection = Detection(0.8, "Unusual pattern", True)
+        with patch("app.alerts.urlopen") as urlopen_mock:
+            with self.assertRaises(RuntimeError):
+                notifier.send_alert(1, transaction, detection, None)
+            urlopen_mock.assert_not_called()
+
+        http_error = HTTPError(
+            "https://graph.facebook.com/", 400, "Bad Request", {}, io.BytesIO(b"")
+        )
+        for response, error in (
+            (None, http_error),
+            (b'{"messages": []}', None),
+            (b'{"error": "rejected"}', None),
+        ):
+            with self.subTest(response=response, http_error=error is not None):
+                if error is not None:
+                    patcher = patch("app.alerts.urlopen", side_effect=error)
+                else:
+                    class EmptyResponse:
+                        def __enter__(self):
+                            return self
+
+                        def __exit__(self, *_args):
+                            return None
+
+                        def read(self):
+                            return response
+
+                    patcher = patch(
+                        "app.alerts.urlopen", return_value=EmptyResponse()
+                    )
+                with patcher:
+                    with self.assertRaises(RuntimeError):
+                        notifier.send_alert(
+                            1,
+                            transaction,
+                            detection,
+                            {"whatsapp_number": "919876543210"},
+                        )
+
+    def test_alert_dispatcher_routes_to_whatsapp_telegram_or_console(self):
+        transaction = {"direction": "debit", "amount": 50, "receiver": "Shop"}
+        detection = Detection(0.8, "Unusual pattern", True)
+        with (
+            patch("app.alerts.WhatsAppNotifier") as whatsapp_factory,
+            patch("app.alerts.TelegramNotifier") as telegram_factory,
+            patch("builtins.print") as console_print,
+        ):
+            whatsapp = whatsapp_factory.return_value
+            telegram = telegram_factory.return_value
+            dispatcher = create_alert_dispatcher(
+                {
+                    "DATABASE": self.database_path,
+                    "WHATSAPP_ACCESS_TOKEN": "whatsapp-token",
+                    "WHATSAPP_PHONE_NUMBER_ID": "phone-id",
+                    "TELEGRAM_BOT_TOKEN": "telegram-token",
+                }
+            )
+            router = dispatcher.notifier
+            router.send_alert(
+                1,
+                transaction,
+                detection,
+                {
+                    "name": "Both",
+                    "whatsapp_number": "919876543210",
+                    "telegram_chat_id": "123",
+                },
+            )
+            whatsapp.send_alert.assert_called_once()
+            telegram.send_alert.assert_not_called()
+
+            router.send_alert(
+                2,
+                transaction,
+                detection,
+                {"name": "Telegram", "telegram_chat_id": "123"},
+            )
+            telegram.send_alert.assert_called_once()
+
+            router.send_alert(3, transaction, detection, {"name": "Console"})
+            console_print.assert_called_once()
+
+    def test_routing_uses_telegram_when_whatsapp_is_not_configured(self):
+        with patch("app.alerts.TelegramNotifier") as telegram_factory:
+            dispatcher = create_alert_dispatcher(
+                {"DATABASE": self.database_path, "TELEGRAM_BOT_TOKEN": "telegram"}
+            )
+            dispatcher.notifier.send_alert(
+                1,
+                {"direction": "debit", "amount": 20, "receiver": "Shop"},
+                Detection(0.7, "Risk", True),
+                {"name": "Contact", "telegram_chat_id": "123"},
+            )
+        telegram_factory.return_value.send_alert.assert_called_once()
 
     def test_invalid_callback_payload_is_rejected(self):
         with closing(sqlite3.connect(":memory:")) as database:

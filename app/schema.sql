@@ -37,9 +37,20 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS contacts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
-    telegram_chat_id TEXT NOT NULL UNIQUE,
+    telegram_chat_id TEXT UNIQUE,
+    whatsapp_number TEXT,
     priority INTEGER NOT NULL DEFAULT 1 CHECK (priority > 0),
-    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    CHECK (
+        (telegram_chat_id IS NOT NULL AND length(trim(telegram_chat_id)) > 0)
+        OR whatsapp_number IS NOT NULL
+    ),
+    CHECK (
+        whatsapp_number IS NULL OR (
+            length(whatsapp_number) BETWEEN 8 AND 15
+            AND whatsapp_number NOT GLOB '*[^0-9]*'
+        )
+    )
 );
 
 CREATE TABLE IF NOT EXISTS app_settings (

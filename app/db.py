@@ -32,6 +32,7 @@ def init_db(app: Flask) -> None:
     with closing(sqlite3.connect(database_path)) as database:
         database.execute("PRAGMA foreign_keys = ON")
         database.executescript(schema_path.read_text(encoding="utf-8"))
+        _migrate_contacts(database)
         _ensure_column(
             database,
             "demo_runs",
@@ -57,6 +58,57 @@ def init_db(app: Flask) -> None:
         database.commit()
 
     app.teardown_appcontext(close_db)
+
+
+def _migrate_contacts(database: sqlite3.Connection) -> None:
+    """Rebuild the legacy Telegram-only contacts table without losing rows."""
+    columns = {
+        row[1]: row
+        for row in database.execute("PRAGMA table_info(contacts)")
+    }
+    if "whatsapp_number" in columns and not columns["telegram_chat_id"][3]:
+        return
+
+    database.execute("BEGIN IMMEDIATE")
+    try:
+        database.execute(
+            """
+            CREATE TABLE contacts_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                telegram_chat_id TEXT UNIQUE,
+                whatsapp_number TEXT,
+                priority INTEGER NOT NULL DEFAULT 1 CHECK (priority > 0),
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                CHECK (
+                    (telegram_chat_id IS NOT NULL
+                        AND length(trim(telegram_chat_id)) > 0)
+                    OR whatsapp_number IS NOT NULL
+                ),
+                CHECK (
+                    whatsapp_number IS NULL OR (
+                        length(whatsapp_number) BETWEEN 8 AND 15
+                        AND whatsapp_number NOT GLOB '*[^0-9]*'
+                    )
+                )
+            )
+            """
+        )
+        database.execute(
+            """
+            INSERT INTO contacts_new (
+                id, name, telegram_chat_id, whatsapp_number, priority, enabled
+            )
+            SELECT id, name, telegram_chat_id, NULL, priority, enabled
+            FROM contacts
+            """
+        )
+        database.execute("DROP TABLE contacts")
+        database.execute("ALTER TABLE contacts_new RENAME TO contacts")
+        database.commit()
+    except sqlite3.Error:
+        database.rollback()
+        raise
 
 
 def _ensure_column(

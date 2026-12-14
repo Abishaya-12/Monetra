@@ -5,8 +5,8 @@ import logging
 import re
 import sqlite3
 import time
-from base64 import b64encode
 from abc import ABC, abstractmethod
+from base64 import b64encode
 from collections.abc import Mapping
 from contextlib import closing
 from datetime import datetime, timezone
@@ -111,8 +111,34 @@ class TelegramNotifier(Notifier):
             raise RuntimeError("Telegram rejected the alert message")
 
 
+def _template_text(value: object, max_length: int) -> str:
+    """Make a bounded WhatsApp template parameter safe for one text field."""
+    sanitized = re.sub(r"\s+", " ", str(value)).strip()
+    return sanitized[:max_length]
+
+
 class WhatsAppNotifier(Notifier):
-    """Reserved interface for a future Meta Cloud API implementation."""
+    """Deliver approved template messages through Meta's WhatsApp Cloud API."""
+
+    def __init__(
+        self,
+        access_token: str,
+        phone_number_id: str,
+        template_name: str = "monetra_alert",
+        template_language: str = "en",
+        api_version: str = "v21.0",
+        timeout_seconds: float = 10,
+    ) -> None:
+        if not access_token or not phone_number_id:
+            raise ValueError("WhatsApp access token and phone number ID are required")
+        if timeout_seconds <= 0:
+            raise ValueError("WhatsApp timeout must be positive")
+        self.access_token = access_token
+        self.phone_number_id = phone_number_id
+        self.template_name = template_name
+        self.template_language = template_language
+        self.api_version = api_version
+        self.timeout_seconds = timeout_seconds
 
     def send_alert(
         self,
@@ -121,7 +147,109 @@ class WhatsAppNotifier(Notifier):
         detection: Detection,
         contact: Mapping[str, object] | None,
     ) -> None:
-        raise NotImplementedError("WhatsApp delivery is not implemented yet")
+        number = str(contact.get("whatsapp_number", "")) if contact else ""
+        if not re.fullmatch(r"[0-9]{8,15}", number):
+            raise RuntimeError("A valid WhatsApp contact number is required")
+
+        parameters = [
+            _template_text(transaction["direction"], 32),
+            _template_text(transaction["amount"], 32),
+            _template_text(transaction["receiver"], 120),
+            f"{detection.risk_score:.2f}",
+            _template_text(detection.reason, 240),
+        ]
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": number,
+            "type": "template",
+            "template": {
+                "name": self.template_name,
+                "language": {"code": self.template_language},
+                "components": [
+                    {
+                        "type": "body",
+                        "parameters": [
+                            {"type": "text", "text": value}
+                            for value in parameters
+                        ],
+                    },
+                    {
+                        "type": "button",
+                        "sub_type": "quick_reply",
+                        "index": "0",
+                        "parameters": [
+                            {
+                                "type": "payload",
+                                "payload": f"alert:{alert_id}:blocked",
+                            }
+                        ],
+                    },
+                    {
+                        "type": "button",
+                        "sub_type": "quick_reply",
+                        "index": "1",
+                        "parameters": [
+                            {
+                                "type": "payload",
+                                "payload": f"alert:{alert_id}:confirmed",
+                            }
+                        ],
+                    },
+                ],
+            },
+        }
+        request = Request(
+            (
+                "https://graph.facebook.com/"
+                f"{self.api_version}/{self.phone_number_id}/messages"
+            ),
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self.access_token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=self.timeout_seconds) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except (
+            URLError,
+            TimeoutError,
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+        ) as error:
+            raise RuntimeError("WhatsApp alert delivery failed") from error
+        messages = result.get("messages") if isinstance(result, dict) else None
+        if not isinstance(messages, list) or not messages:
+            raise RuntimeError("WhatsApp did not accept the alert message")
+
+
+class RoutingNotifier(Notifier):
+    """Choose the best configured channel for each contact."""
+
+    def __init__(
+        self,
+        whatsapp_notifier: Notifier | None = None,
+        telegram_notifier: Notifier | None = None,
+    ) -> None:
+        self.whatsapp_notifier = whatsapp_notifier
+        self.telegram_notifier = telegram_notifier
+
+    def send_alert(
+        self,
+        alert_id: int,
+        transaction: Mapping[str, object],
+        detection: Detection,
+        contact: Mapping[str, object] | None,
+    ) -> None:
+        notifier: Notifier = ConsoleNotifier()
+        if contact:
+            if self.whatsapp_notifier and contact.get("whatsapp_number"):
+                notifier = self.whatsapp_notifier
+            elif self.telegram_notifier and contact.get("telegram_chat_id"):
+                notifier = self.telegram_notifier
+        notifier.send_alert(alert_id, transaction, detection, contact)
 
 
 class VoiceProvider(ABC):
@@ -164,10 +292,15 @@ class TwilioVoiceProvider(VoiceProvider):
 
     def escalate(self, message: str, contact: Mapping[str, object] | None) -> None:
         spoken_message = escape(message[:300])
+        destination = (
+            str(contact["phone_number"])
+            if contact and contact.get("phone_number")
+            else self.to_number
+        )
         twiml = f"<Response><Say>{spoken_message}</Say></Response>"
         payload = urlencode(
             {
-                "To": self.to_number,
+                "To": destination,
                 "From": self.from_number,
                 "Twiml": twiml,
             }
@@ -221,9 +354,28 @@ def update_alert_status(database: sqlite3.Connection, callback_data: str) -> boo
 
 
 def create_alert_dispatcher(config: Mapping[str, object]) -> "AlertDispatcher":
-    """Build a dispatcher from Flask-style config, defaulting to console."""
-    token = config.get("TELEGRAM_BOT_TOKEN")
-    notifier = TelegramNotifier(str(token)) if token else ConsoleNotifier()
+    """Build a dispatcher with per-contact WhatsApp, Telegram, or console routing."""
+    telegram_token = str(config.get("TELEGRAM_BOT_TOKEN") or "")
+    telegram_notifier = (
+        TelegramNotifier(telegram_token) if telegram_token else None
+    )
+    whatsapp_token = str(config.get("WHATSAPP_ACCESS_TOKEN") or "")
+    whatsapp_phone_id = str(config.get("WHATSAPP_PHONE_NUMBER_ID") or "")
+    whatsapp_notifier = (
+        WhatsAppNotifier(
+            access_token=whatsapp_token,
+            phone_number_id=whatsapp_phone_id,
+            template_name=str(
+                config.get("WHATSAPP_TEMPLATE_NAME", "monetra_alert")
+            ),
+            template_language=str(
+                config.get("WHATSAPP_TEMPLATE_LANGUAGE", "en")
+            ),
+            api_version=str(config.get("WHATSAPP_API_VERSION", "v21.0")),
+        )
+        if whatsapp_token and whatsapp_phone_id
+        else None
+    )
     voice_provider_name = str(config.get("VOICE_PROVIDER", "log")).lower()
     if voice_provider_name == "log":
         voice_provider = LogVoiceProvider()
@@ -238,7 +390,7 @@ def create_alert_dispatcher(config: Mapping[str, object]) -> "AlertDispatcher":
         raise ValueError("VOICE_PROVIDER must be 'log' or 'twilio'")
     return AlertDispatcher(
         str(config["DATABASE"]),
-        notifier=notifier,
+        notifier=RoutingNotifier(whatsapp_notifier, telegram_notifier),
         response_timeout_seconds=float(
             config.get("ALERT_RESPONSE_TIMEOUT_SECONDS", 20)
         ),

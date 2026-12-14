@@ -52,8 +52,10 @@
             <label for="contact-name">Contact name</label>
             <input id="contact-name" name="name" type="text" autocomplete="name" value="{{ name }}" required>
             <label for="telegram-chat-id">Telegram chat ID</label>
-            <input id="telegram-chat-id" name="telegram_chat_id" type="text" inputmode="text" value="{{ telegram_chat_id }}" required>
-            <p class="onboarding-footnote">This saves a contact for the local demo. It does not message them.</p>
+            <input id="telegram-chat-id" name="telegram_chat_id" type="text" inputmode="text" value="{{ telegram_chat_id }}">
+            <label for="whatsapp-number">WhatsApp number (with country code)</label>
+            <input id="whatsapp-number" name="whatsapp_number" type="tel" inputmode="tel" autocomplete="tel" value="{{ whatsapp_number }}">
+            <p class="onboarding-footnote">Enter at least one contact method. Example WhatsApp number: 919876543210. This saves the contact but does not message them.</p>
             <button class="onboarding-primary" type="submit">Save contact</button>
           </form>
         {% else %}

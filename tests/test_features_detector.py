@@ -3,7 +3,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from app.detector import NormalHistoryDetector, rule_baseline
+from app.detector import Detection, NormalHistoryDetector, combine_detections, rule_baseline
 from app.features import build_features
 
 
@@ -107,6 +107,16 @@ class FeatureTests(unittest.TestCase):
         self.assertGreaterEqual(result.risk_score, 0)
         self.assertLessEqual(result.risk_score, 1)
         self.assertTrue(result.reason)
+
+    def test_hybrid_combines_maximum_risk_and_either_flag(self):
+        model = Detection(0.35, "Model reason", False)
+        rules = Detection(1.0, "Rule reason", True)
+
+        result = combine_detections(model, rules)
+
+        self.assertEqual(result.risk_score, 1.0)
+        self.assertTrue(result.flagged)
+        self.assertEqual(result.reason, "Rule reason")
 
 
 if __name__ == "__main__":

@@ -44,6 +44,54 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(b"Hybrid", metrics.data)
         self.assertIn(b"False alarms", metrics.data)
 
+    def test_metrics_page_compares_two_saved_runs(self):
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.executemany(
+                """
+                INSERT INTO demo_runs (
+                    scenario, risk_threshold, precision, recall, detection_delay,
+                    status, started_at
+                ) VALUES (?, ?, ?, ?, ?, 'completed', ?)
+                """,
+                (
+                    (
+                        "slow_drain",
+                        0.6,
+                        0.8,
+                        0.9,
+                        15.0,
+                        "2026-01-01T10:00:00+00:00",
+                    ),
+                    (
+                        "shock_transfer",
+                        0.8,
+                        1.0,
+                        1.0,
+                        0.0,
+                        "2026-01-02T10:00:00+00:00",
+                    ),
+                ),
+            )
+            database.commit()
+            run_ids = [
+                row[0]
+                for row in database.execute(
+                    "SELECT id FROM demo_runs ORDER BY id"
+                )
+            ]
+
+        response = self.client.get(
+            f"/metrics?run_a={run_ids[0]}&run_b={run_ids[1]}"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Slow Drain", response.data)
+        self.assertIn(b"Shock Transfer", response.data)
+        self.assertIn(b"0.60", response.data)
+        self.assertIn(b"0.80", response.data)
+        self.assertIn(b"15.0 min", response.data)
+        self.assertIn(b"1.000", response.data)
+
     def test_scenario_replays_in_background_and_populates_alerts(self):
         class NoEscalationTimer:
             def __init__(self, _interval, _function, args):
@@ -63,7 +111,12 @@ class DashboardTests(unittest.TestCase):
                 dashboard = self.client.get("/api/dashboard").get_json()
                 latest_run = dashboard["latest_run"]
                 if latest_run["id"] == run_id and latest_run["status"] != "running":
-                    break
+                    has_transaction = any(
+                        row["scenario"] == "shock_transfer"
+                        for row in dashboard["transactions"]
+                    )
+                    if latest_run["status"] == "failed" or has_transaction:
+                        break
                 time.sleep(0.02)
             else:
                 self.fail("Scenario replay did not finish in time")

@@ -220,6 +220,9 @@ def authorize_gmail(credentials_file: str, token_file: str) -> None:
 if __name__ == "__main__":
     import os
 
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).parents[1] / ".env")
     authorize_gmail(
         os.environ.get("GMAIL_CREDENTIALS_FILE", "credentials.json"),
         os.environ.get("GMAIL_TOKEN_FILE", "token.json"),

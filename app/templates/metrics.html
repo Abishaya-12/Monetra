@@ -130,18 +130,18 @@
                   </tr>
                   <tr>
                     <th scope="row">Precision</th>
-                    <td>{% if run_a.precision is not none %}{{ "%.3f"|format(run_a.precision) }}{% else %}—{% endif %}</td>
-                    <td>{% if run_b.precision is not none %}{{ "%.3f"|format(run_b.precision) }}{% else %}—{% endif %}</td>
+                    <td>{% if run_a.precision is not none %}{{ "%.3f"|format(run_a.precision) }}{% else %}-{% endif %}</td>
+                    <td>{% if run_b.precision is not none %}{{ "%.3f"|format(run_b.precision) }}{% else %}-{% endif %}</td>
                   </tr>
                   <tr>
                     <th scope="row">Recall</th>
-                    <td>{% if run_a.recall is not none %}{{ "%.3f"|format(run_a.recall) }}{% else %}—{% endif %}</td>
-                    <td>{% if run_b.recall is not none %}{{ "%.3f"|format(run_b.recall) }}{% else %}—{% endif %}</td>
+                    <td>{% if run_a.recall is not none %}{{ "%.3f"|format(run_a.recall) }}{% else %}-{% endif %}</td>
+                    <td>{% if run_b.recall is not none %}{{ "%.3f"|format(run_b.recall) }}{% else %}-{% endif %}</td>
                   </tr>
                   <tr>
                     <th scope="row">Detection delay</th>
-                    <td>{% if run_a.detection_delay is not none %}{{ "%.1f"|format(run_a.detection_delay) }} min{% else %}—{% endif %}</td>
-                    <td>{% if run_b.detection_delay is not none %}{{ "%.1f"|format(run_b.detection_delay) }} min{% else %}—{% endif %}</td>
+                    <td>{% if run_a.detection_delay is not none %}{{ "%.1f"|format(run_a.detection_delay) }} min{% else %}-{% endif %}</td>
+                    <td>{% if run_b.detection_delay is not none %}{{ "%.1f"|format(run_b.detection_delay) }} min{% else %}-{% endif %}</td>
                   </tr>
                   <tr>
                     <th scope="row">Status</th>
@@ -173,9 +173,9 @@
                     <th scope="row">#{{ run.id }}</th>
                     <td>{{ run.scenario|replace('_', ' ')|title }}</td>
                     <td>{{ "%.2f"|format(run.risk_threshold) }}</td>
-                    <td>{% if run.precision is not none %}{{ "%.3f"|format(run.precision) }}{% else %}—{% endif %}</td>
-                    <td>{% if run.recall is not none %}{{ "%.3f"|format(run.recall) }}{% else %}—{% endif %}</td>
-                    <td>{% if run.detection_delay is not none %}{{ "%.1f"|format(run.detection_delay) }} min{% else %}—{% endif %}</td>
+                    <td>{% if run.precision is not none %}{{ "%.3f"|format(run.precision) }}{% else %}-{% endif %}</td>
+                    <td>{% if run.recall is not none %}{{ "%.3f"|format(run.recall) }}{% else %}-{% endif %}</td>
+                    <td>{% if run.detection_delay is not none %}{{ "%.1f"|format(run.detection_delay) }} min{% else %}-{% endif %}</td>
                     <td>{{ run.status|title }}</td>
                     <td>{{ run.started_at }}</td>
                   </tr>

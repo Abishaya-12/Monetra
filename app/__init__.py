@@ -32,15 +32,23 @@ def create_app(test_config: dict | None = None) -> Flask:
         ),
         TELEGRAM_BOT_TOKEN=os.environ.get("TELEGRAM_BOT_TOKEN"),
         TELEGRAM_WEBHOOK_SECRET=os.environ.get("TELEGRAM_WEBHOOK_SECRET"),
+        WHATSAPP_ACCESS_TOKEN=os.environ.get("WHATSAPP_ACCESS_TOKEN", ""),
+        WHATSAPP_PHONE_NUMBER_ID=os.environ.get("WHATSAPP_PHONE_NUMBER_ID", ""),
+        WHATSAPP_VERIFY_TOKEN=os.environ.get("WHATSAPP_VERIFY_TOKEN", ""),
+        WHATSAPP_APP_SECRET=os.environ.get("WHATSAPP_APP_SECRET", ""),
+        WHATSAPP_TEMPLATE_NAME=os.environ.get(
+            "WHATSAPP_TEMPLATE_NAME", "monetra_alert"
+        ),
+        WHATSAPP_TEMPLATE_LANGUAGE=os.environ.get(
+            "WHATSAPP_TEMPLATE_LANGUAGE", "en"
+        ),
+        WHATSAPP_API_VERSION=os.environ.get("WHATSAPP_API_VERSION", "v21.0"),
         VOICE_PROVIDER=os.environ.get("VOICE_PROVIDER", "log"),
         TWILIO_ACCOUNT_SID=os.environ.get("TWILIO_ACCOUNT_SID", ""),
         TWILIO_AUTH_TOKEN=os.environ.get("TWILIO_AUTH_TOKEN", ""),
         TWILIO_FROM_NUMBER=os.environ.get("TWILIO_FROM_NUMBER", ""),
         TWILIO_TO_NUMBER=os.environ.get("TWILIO_TO_NUMBER", ""),
         GMAIL_INGESTION_ENABLED=os.environ.get("GMAIL_INGESTION_ENABLED", "0") == "1",
-        GMAIL_CREDENTIALS_FILE=os.environ.get(
-            "GMAIL_CREDENTIALS_FILE", "credentials.json"
-        ),
         GMAIL_TOKEN_FILE=os.environ.get("GMAIL_TOKEN_FILE", "token.json"),
         GMAIL_QUERY=os.environ.get("GMAIL_QUERY", "newer_than:1d"),
         GMAIL_POLL_INTERVAL_SECONDS=int(

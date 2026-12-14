@@ -56,6 +56,14 @@ python scripts/demo.py
 
 Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` in `.env`, add a contact with a Telegram chat ID in onboarding, and configure Telegram to send callback updates to `/telegram/webhook` with the matching secret header. Without a bot token, Monetra uses console notifications.
 
+### WhatsApp alerts (Meta Cloud API)
+
+Set `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, and `WHATSAPP_APP_SECRET` in `.env`. The optional template settings default to `WHATSAPP_TEMPLATE_NAME=monetra_alert`, `WHATSAPP_TEMPLATE_LANGUAGE=en`, and `WHATSAPP_API_VERSION=v21.0`. Create and get Meta approval for a WhatsApp message template named `monetra_alert` in the selected language. It must have five body text variables, in order: transaction direction (`{{1}}`), amount (`{{2}}`), receiver (`{{3}}`), risk score (`{{4}}`), and reason (`{{5}}`), followed by two quick-reply buttons labeled **Block** and **It's me**. The first button maps to the blocked callback and the second to confirmed.
+
+Add a WhatsApp number with its country code (digits only after saving) to a contact during onboarding. When both channels are configured, Monetra prefers WhatsApp for contacts with a WhatsApp number, then falls back to Telegram if that contact has a Telegram chat ID. Otherwise it uses the console.
+
+Configure the Meta webhook callback URL as `https://<public-host>/whatsapp/webhook`, using `WHATSAPP_VERIFY_TOKEN` for verification, and subscribe to the `messages` field. For local testing, run the app with `python run.py`, start a tunnel with `ngrok http 5001`, and use the HTTPS forwarding URL from ngrok plus `/whatsapp/webhook` in the Meta webhook settings. Keep the Meta app secret and access token private; webhook POST requests are verified with `X-Hub-Signature-256`.
+
 ### Voice calls with Twilio
 
 Voice escalation defaults to `VOICE_PROVIDER=log`, which logs the message instead of placing a call. To enable Twilio, set `VOICE_PROVIDER=twilio` and provide `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and `TWILIO_TO_NUMBER`. The call uses a short spoken message; the configured `TWILIO_TO_NUMBER` is the call recipient.
@@ -87,6 +95,7 @@ It evaluates thresholds from `0.50` to `0.95` in `0.05` increments, writes preci
 | --- | --- | --- |
 | Parsing, features, model, database, dashboard | Real local processing and SQLite persistence | Demo data is synthetic unless Gmail ingestion is separately enabled |
 | Telegram delivery | Real when bot token, webhook secret, and contact are configured | No message is sent without those credentials |
+| WhatsApp delivery | Real Meta Cloud API template delivery when credentials and an approved template are configured | Requires a verified webhook and WhatsApp contact number |
 | Gmail ingestion | Optional real read-only Gmail API polling after OAuth setup | The onboarding email Connect step is still a mock |
 | Voice escalation | Real Twilio call when configured; otherwise log-only | Default provider logs a text-to-speech message and makes no call |
 | Bank emails | Synthetic scenario messages by default | No bank connection is provided |
