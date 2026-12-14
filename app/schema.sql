@@ -1,10 +1,24 @@
+CREATE TABLE IF NOT EXISTS demo_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scenario TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running'
+        CHECK (status IN ('running', 'completed', 'failed')),
+    started_at TEXT NOT NULL,
+    completed_at TEXT,
+    error TEXT
+);
+
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp TEXT NOT NULL,
     amount REAL NOT NULL,
     direction TEXT NOT NULL CHECK (direction IN ('credit', 'debit')),
     receiver TEXT NOT NULL,
-    account_last4 TEXT NOT NULL CHECK (length(account_last4) = 4)
+    account_last4 TEXT NOT NULL CHECK (length(account_last4) = 4),
+    risk_score REAL NOT NULL DEFAULT 0 CHECK (risk_score BETWEEN 0 AND 1),
+    risk_reason TEXT NOT NULL DEFAULT '',
+    scenario TEXT NOT NULL DEFAULT 'live',
+    demo_run_id INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS alerts (

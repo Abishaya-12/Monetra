@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Monetra | Model metrics</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="{{ url_for('main.home') }}">Monetra</a>
+      <nav aria-label="Main navigation">
+        <a href="{{ url_for('main.home') }}">Dashboard</a>
+        <a class="active" href="{{ url_for('main.metrics') }}">Model metrics</a>
+      </nav>
+      <span class="service-indicator"><span></span> Evaluation</span>
+    </header>
+    <main class="page-shell">
+      <section class="page-heading">
+        <div>
+          <p class="eyebrow">DETECTOR PERFORMANCE</p>
+          <h1>Evaluation metrics</h1>
+          <p class="muted">Measured on the bundled synthetic scenarios.</p>
+        </div>
+        <a class="text-link" href="{{ url_for('main.home') }}">← Dashboard</a>
+      </section>
+      {% if error %}
+        <section class="panel error-panel" role="alert">
+          <h2>Metrics could not be calculated</h2>
+          <p>{{ error }}</p>
+          <p class="muted">Run <code>python data/generate.py</code> to recreate the demo data.</p>
+        </section>
+      {% else %}
+        <section class="panel metrics-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">MODEL COMPARISON</p>
+              <h2>Precision, recall, and detection delay</h2>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Detector</th>
+                  <th scope="col">Precision</th>
+                  <th scope="col">Recall</th>
+                  <th scope="col">False alarms</th>
+                  <th scope="col">Mean detection delay</th>
+                  <th scope="col">Scenario delays</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for result in metrics %}
+                  <tr>
+                    <th scope="row">{{ result.name }}</th>
+                    <td>{{ "%.3f"|format(result.precision) }}</td>
+                    <td>{{ "%.3f"|format(result.recall) }}</td>
+                    <td>{{ result.false_alarms }}</td>
+                    <td>
+                      {% if result.mean_detection_delay is not none %}
+                        {{ "%.1f"|format(result.mean_detection_delay) }} min
+                      {% else %}
+                        No fraud detected
+                      {% endif %}
+                    </td>
+                    <td class="scenario-delays">
+                      {% for scenario, delay in result.scenario_delays|dictsort %}
+                        <span><strong>{{ scenario|replace('_', ' ')|title }}:</strong>
+                          {% if delay is not none %}{{ "%.1f"|format(delay) }} min{% else %}Missed{% endif %}
+                        </span>
+                      {% endfor %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <p class="metrics-note muted">Detection delay is measured from the first fraud transaction in each scenario.</p>
+      {% endif %}
+    </main>
+  </body>
+</html>

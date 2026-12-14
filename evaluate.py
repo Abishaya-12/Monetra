@@ -3,6 +3,7 @@
 import csv
 import json
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
@@ -13,6 +14,18 @@ from app.parser import parse_email
 
 DATA_DIR = Path(__file__).with_name("data")
 NORMAL_TRAIN_FRACTION = 0.7
+
+
+@dataclass(frozen=True)
+class EvaluationMetrics:
+    """Evaluation results for one detector."""
+
+    name: str
+    precision: float
+    recall: float
+    false_alarms: int
+    mean_detection_delay: float | None
+    scenario_delays: dict[str, float | None]
 
 
 def _load_scenarios() -> dict[str, list[tuple[dict[str, object], bool]]]:
@@ -109,8 +122,8 @@ def _detection_delays(
     return delays, average_delay
 
 
-def run_evaluation() -> None:
-    """Train on normal history and print model/baseline test metrics."""
+def evaluate_scenarios() -> list[EvaluationMetrics]:
+    """Return model and baseline metrics for the bundled scenarios."""
     scenarios = _load_scenarios()
     normal_rows = scenarios["normal_week"]
     if len(normal_rows) < 2:
@@ -137,6 +150,7 @@ def run_evaluation() -> None:
 
     model_results = [detector.score(features) for features, _ in test_rows]
     baseline_results = [rule_baseline(features) for features, _ in test_rows]
+    metrics: list[EvaluationMetrics] = []
     for name, results in (
         ("Isolation Forest", model_results),
         ("Rule baseline", baseline_results),
@@ -148,17 +162,33 @@ def run_evaluation() -> None:
         delays, average_delay = _detection_delays(
             test_rows, [result.flagged for result in results]
         )
+        metrics.append(
+            EvaluationMetrics(
+                name=name,
+                precision=precision,
+                recall=recall,
+                false_alarms=false_alarms,
+                mean_detection_delay=average_delay,
+                scenario_delays=delays,
+            )
+        )
+    return metrics
+
+
+def run_evaluation() -> None:
+    """Train on normal history and print model/baseline test metrics."""
+    for result in evaluate_scenarios():
         print(
-            f"{name}: precision={precision:.3f}, recall={recall:.3f}, "
-            f"false alarms={false_alarms}"
+            f"{result.name}: precision={result.precision:.3f}, "
+            f"recall={result.recall:.3f}, false alarms={result.false_alarms}"
         )
         delay_text = (
-            f"{average_delay:.1f} minutes"
-            if average_delay is not None
+            f"{result.mean_detection_delay:.1f} minutes"
+            if result.mean_detection_delay is not None
             else "no fraud detected"
         )
         print(f"  mean detection delay: {delay_text}")
-        for scenario, delay in sorted(delays.items()):
+        for scenario, delay in sorted(result.scenario_delays.items()):
             scenario_delay = f"{delay:.1f} min" if delay is not None else "missed"
             print(f"  {scenario}: {scenario_delay}")
 

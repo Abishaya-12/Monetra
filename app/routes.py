@@ -3,36 +3,60 @@
 import hmac
 from collections.abc import Mapping
 
-from flask import Blueprint, current_app, jsonify, render_template_string, request
+from flask import (
+    Blueprint,
+    current_app,
+    jsonify,
+    render_template,
+    request,
+)
 
 from .alerts import update_alert_status
 from .db import get_db
+from .replay import dashboard_snapshot
 
 bp = Blueprint("main", __name__)
 
 
 @bp.get("/")
 def home():
-    """Provide a landing page when the app is opened in a browser."""
-    return render_template_string(
-        """
-        <!doctype html>
-        <html lang="en">
-          <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Monetra</title>
-          </head>
-          <body>
-            <main>
-              <h1>Monetra</h1>
-              <p>The transaction monitoring service is running.</p>
-              <p>Service status: <a href="{{ url_for('main.health') }}">Health check</a></p>
-            </main>
-          </body>
-        </html>
-        """
-    )
+    """Render the transaction and alert dashboard."""
+    return render_template("dashboard.html", dashboard=dashboard_snapshot(get_db()))
+
+
+@bp.get("/api/dashboard")
+def dashboard_data():
+    """Return fresh dashboard data while a demo scenario is replaying."""
+    return jsonify(dashboard_snapshot(get_db()))
+
+
+@bp.post("/demo/<scenario>")
+def start_demo(scenario: str):
+    """Start one accelerated scenario replay in a background thread."""
+    manager = current_app.extensions["replay_manager"]
+    try:
+        run_id = manager.start(scenario)
+    except ValueError as error:
+        return jsonify(error=str(error)), 404
+    except RuntimeError as error:
+        return jsonify(error=str(error)), 409
+    return jsonify(run_id=run_id, status="running"), 202
+
+
+@bp.get("/metrics")
+def metrics():
+    """Render the model and rule-baseline evaluation results."""
+    from evaluate import evaluate_scenarios
+
+    try:
+        results = evaluate_scenarios()
+    except (OSError, KeyError, ValueError, RuntimeError) as error:
+        current_app.logger.exception("Could not calculate evaluation metrics")
+        return (
+            render_template("metrics.html", metrics=[], error=str(error)),
+            503,
+        )
+    return render_template("metrics.html", metrics=results, error=None)
 
 
 @bp.get("/health")
