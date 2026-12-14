@@ -12,6 +12,9 @@ def create_app(test_config: dict | None = None) -> Flask:
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_mapping(
         DATABASE=str(Path(app.instance_path) / "silvershield.sqlite"),
+        ALERT_RESPONSE_TIMEOUT_SECONDS=20,
+        TELEGRAM_BOT_TOKEN=None,
+        TELEGRAM_WEBHOOK_SECRET=None,
     )
 
     if test_config:

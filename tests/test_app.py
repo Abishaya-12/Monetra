@@ -15,6 +15,11 @@ class AppTests(unittest.TestCase):
             database_path = Path(temp_dir) / "test.sqlite"
             app = create_app({"TESTING": True, "DATABASE": str(database_path)})
 
+            home_response = app.test_client().get("/")
+            self.assertEqual(home_response.status_code, 200)
+            self.assertIn(b"Monetra", home_response.data)
+            self.assertIn(b"/health", home_response.data)
+
             response = app.test_client().get("/health")
 
             self.assertEqual(response.status_code, 200)
