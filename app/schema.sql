@@ -100,3 +100,23 @@ CREATE TABLE IF NOT EXISTS gmail_processed_messages (
     message_id TEXT PRIMARY KEY,
     processed_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS inbox_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    sender TEXT NOT NULL DEFAULT '',
+    received_at TEXT NOT NULL,
+    transaction_id INTEGER REFERENCES transactions(id),
+    processed_at TEXT NOT NULL,
+    parse_status TEXT NOT NULL CHECK (parse_status IN ('parsed', 'unparsed')),
+    UNIQUE (user_id, message_id)
+);
+
+CREATE INDEX IF NOT EXISTS inbox_messages_user_processed_idx
+    ON inbox_messages (user_id, processed_at DESC);
+
+CREATE TABLE IF NOT EXISTS imap_sync_state (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    last_checked_at TEXT NOT NULL
+);

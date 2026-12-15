@@ -100,6 +100,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         GMAIL_POLL_INTERVAL_SECONDS=int(
             os.environ.get("GMAIL_POLL_INTERVAL_SECONDS", "60")
         ),
+        IMAP_ENABLED=os.environ.get("IMAP_ENABLED", "0") == "1",
+        IMAP_HOST=_clean_env("IMAP_HOST", "imap.gmail.com") or "imap.gmail.com",
+        IMAP_USERNAME=_clean_env("IMAP_USERNAME"),
+        IMAP_PASSWORD=_clean_env("IMAP_PASSWORD"),
+        IMAP_FROM_FILTER=_clean_env("IMAP_FROM_FILTER"),
+        IMAP_POLL_INTERVAL_SECONDS=int(
+            os.environ.get("IMAP_POLL_INTERVAL_SECONDS", "30")
+        ),
         PORT=int(os.environ.get("PORT", "5002")),
         DEBUG=debug_enabled,
     )
@@ -127,6 +135,17 @@ def create_app(test_config: dict | None = None) -> Flask:
         alert_dispatcher=alert_dispatcher,
         risk_threshold=float(app.config["RISK_THRESHOLD"]),
     )
+    from .imap_ingestion import IMAPIngestionService, IMAPIngestionWorker
+
+    imap_service = IMAPIngestionService(
+        str(app.config["DATABASE"]),
+        app.extensions["replay_manager"],
+        host=str(app.config["IMAP_HOST"]),
+        username=str(app.config["IMAP_USERNAME"]),
+        password=str(app.config["IMAP_PASSWORD"]),
+        from_filter=str(app.config["IMAP_FROM_FILTER"]),
+    )
+    app.extensions["imap_ingestion_service"] = imap_service
 
     from .routes import bp
 
@@ -146,4 +165,13 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
         worker.start()
         app.extensions["gmail_ingestion_worker"] = worker
+    if app.config["IMAP_ENABLED"] and (
+        not app.debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true"
+    ):
+        worker = IMAPIngestionWorker(
+            imap_service,
+            poll_interval_seconds=float(app.config["IMAP_POLL_INTERVAL_SECONDS"]),
+        )
+        worker.start()
+        app.extensions["imap_ingestion_worker"] = worker
     return app

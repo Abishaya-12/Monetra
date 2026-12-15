@@ -45,10 +45,17 @@ class OnboardingTests(unittest.TestCase):
 
         consent = self.client.get("/onboarding/1")
         self.assertEqual(consent.status_code, 200)
-        self.assertIn(b"Connect your inbox (demo)", consent.data)
-        self.assertIn(b"Inbox connection simulation", consent.data)
-        self.assertIn(b"does not connect an inbox", consent.data)
-        self.assertIn(b"will not sign in, connect to Gmail, or read any email", consent.data)
+        self.assertIn(b"Connect your inbox", consent.data)
+        self.assertIn(b"Private bank-alert monitoring", consent.data)
+        self.assertIn(
+            b"SilverShield reads only bank alert emails from the inbox you connect",
+            consent.data,
+        )
+        self.assertIn(b"This demo uses a demo inbox.", consent.data)
+        self.assertNotIn(b"will not", consent.data)
+        inbox = self.client.get("/inbox")
+        self.assertEqual(inbox.status_code, 200)
+        self.assertIn(b"Continue setup", inbox.data)
 
         response = csrf_post(self.client, "/onboarding/1")
         self.assertEqual(response.headers["Location"], "/onboarding/2")

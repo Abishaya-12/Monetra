@@ -169,6 +169,29 @@ def dashboard_snapshot(database: sqlite3.Connection, user_id: int) -> dict[str, 
     }
 
 
+def load_user_history(
+    database: sqlite3.Connection, user_id: int
+) -> list[dict[str, object]]:
+    """Load prior transaction features for this user's next scored event."""
+    return [
+        {
+            "timestamp": row[0],
+            "amount": row[1],
+            "direction": row[2],
+            "receiver": row[3],
+        }
+        for row in database.execute(
+            """
+            SELECT timestamp, amount, direction, receiver
+            FROM transactions
+            WHERE user_id = ?
+            ORDER BY timestamp, id
+            """,
+            (user_id,),
+        )
+    ]
+
+
 class ReplayManager:
     """Coordinate one accelerated scenario replay at a time."""
 
@@ -187,6 +210,86 @@ class ReplayManager:
         self.interval_seconds = interval_seconds
         self.alert_dispatcher = alert_dispatcher or AlertDispatcher(database_path)
         self.risk_threshold = risk_threshold
+        self._detector: NormalHistoryDetector | None = None
+        self._detector_lock = threading.Lock()
+
+    def _get_detector(self) -> NormalHistoryDetector:
+        """Fit the shared detector once for replay and imported transactions."""
+        if self._detector is None:
+            with self._detector_lock:
+                if self._detector is None:
+                    self._detector = NormalHistoryDetector(
+                        risk_threshold=self.risk_threshold
+                    ).fit(build_features(_load_transactions("normal_week")))
+        return self._detector
+
+    def process_transaction(
+        self,
+        database: sqlite3.Connection,
+        transaction: Mapping[str, object],
+        user_id: int,
+        history: list[dict[str, object]],
+        *,
+        scenario: str,
+        run_id: int | None = None,
+        transaction_id: int | None = None,
+        dispatch_alert: bool = True,
+    ) -> tuple[int, Detection]:
+        """Score, persist, and optionally alert on one transaction consistently."""
+        features = build_features([transaction], history=history)[0]
+        detection = combine_detections(
+            self._get_detector().score(features),
+            rule_baseline(features),
+        )
+        if transaction_id is None:
+            cursor = database.execute(
+                """
+                INSERT INTO transactions (
+                    user_id, timestamp, amount, direction, receiver,
+                    account_last4, risk_score, risk_reason, scenario, demo_run_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    transaction["timestamp"],
+                    transaction["amount"],
+                    transaction["direction"],
+                    transaction["receiver"],
+                    transaction["account_last4"],
+                    detection.risk_score,
+                    detection.reason,
+                    scenario,
+                    run_id,
+                ),
+            )
+            transaction_id = int(cursor.lastrowid)
+        else:
+            cursor = database.execute(
+                """
+                UPDATE transactions
+                SET user_id = ?, risk_score = ?, risk_reason = ?,
+                    scenario = ?, demo_run_id = ?
+                WHERE id = ?
+                """,
+                (
+                    user_id,
+                    detection.risk_score,
+                    detection.reason,
+                    scenario,
+                    run_id,
+                    transaction_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("The parsed transaction could not be found")
+
+        database.commit()
+        if detection.flagged and dispatch_alert:
+            self.alert_dispatcher.dispatch(
+                database, transaction_id, transaction, detection
+            )
+        history.append(dict(transaction))
+        return transaction_id, detection
 
     def start(self, scenario: str, user_id: int) -> int:
         """Start a scenario replay and return its run ID."""
@@ -236,11 +339,6 @@ class ReplayManager:
 
     def _replay(self, run_id: int, scenario: str, user_id: int) -> None:
         try:
-            normal_transactions = _load_transactions("normal_week")
-            training_features = build_features(normal_transactions)
-            detector = NormalHistoryDetector(
-                risk_threshold=self.risk_threshold
-            ).fit(training_features)
             history: list[dict[str, object]] = []
             replay_transactions = _load_transactions(scenario)
             labels = _load_labels()
@@ -252,40 +350,18 @@ class ReplayManager:
                 for index, transaction in enumerate(replay_transactions):
                     if index and self.interval_seconds:
                         time.sleep(self.interval_seconds)
-                    features = build_features([transaction], history=history)[0]
-                    model_result = detector.score(features)
-                    baseline_result = rule_baseline(features)
-                    detection = combine_detections(model_result, baseline_result)
-                    detections.append(detection)
-                    cursor = database.execute(
-                        """
-                        INSERT INTO transactions (
-                            user_id, timestamp, amount, direction, receiver,
-                            account_last4, risk_score, risk_reason, scenario,
-                            demo_run_id
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            user_id,
-                            transaction["timestamp"],
-                            transaction["amount"],
-                            transaction["direction"],
-                            transaction["receiver"],
-                            transaction["account_last4"],
-                            detection.risk_score,
-                            detection.reason,
-                            scenario,
-                            run_id,
-                        ),
+                    transaction_id, detection = self.process_transaction(
+                        database,
+                        transaction,
+                        user_id,
+                        history,
+                        scenario=scenario,
+                        run_id=run_id,
+                        dispatch_alert=not alert_sent,
                     )
-                    transaction_id = int(cursor.lastrowid)
-                    database.commit()
-                    if detection.flagged and not alert_sent:
-                        self.alert_dispatcher.dispatch(
-                            database, transaction_id, transaction, detection
-                        )
+                    detections.append(detection)
+                    if detection.flagged:
                         alert_sent = True
-                    history.append(transaction)
 
                 precision, recall, detection_delay = _run_metrics(
                     replay_transactions, detections, labels

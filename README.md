@@ -32,15 +32,15 @@ flowchart TD
     F --> G
     G --> H{Onboarding complete?}
     B -->|Yes| H
-    H -->|No| I[Step 1: Connect your inbox demo]
+    H -->|No| I[Step 1: Connect your inbox]
     I --> J[Step 2: Add family contact]
     J --> K[Step 3: Protection is ON]
     K --> L[Dashboard]
     H -->|Yes| L
 ```
 
-Email verification is distinct from the inbox simulation in onboarding. The
-inbox step does not connect to Gmail or read email.
+SilverShield reads only bank alert emails from the inbox you connect and stores
+amount, time and receiver, never the email text. This demo uses a demo inbox.
 
 ## Setup and run
 
@@ -70,13 +70,13 @@ Start the app:
 python run.py
 ```
 
-Open [http://127.0.0.1:5002](http://127.0.0.1:5002), create an account, and open the one-time verification link delivered by SMTP or printed in the terminal by default. Then complete the three-step onboarding. Step 1, **Connect your inbox (demo)**, is clearly a simulation and does not connect to Gmail. The dashboard can replay **Normal week**, **Slow drain**, and **Shock transfer** in a background thread. The `/metrics` page compares Rules, Isolation Forest, and Hybrid, and retains replay results for side-by-side comparison.
+Open [http://127.0.0.1:5002](http://127.0.0.1:5002), create an account, and open the one-time verification link delivered by SMTP or printed in the terminal by default. Then complete the three-step onboarding. The **Inbox** page can poll a connected IMAP mailbox or analyze a pasted alert email without storing its text. The dashboard can replay **Normal week**, **Slow drain**, and **Shock transfer** in a background thread. The `/metrics` page compares Rules, Isolation Forest, and Hybrid, and retains replay results for side-by-side comparison.
 
 Emails are normalized to lowercase and passwords must be at least 10 characters. Verification links expire after 24 hours and can be used once; resending is limited to once per minute. By default, `ConsoleEmailSender` does not send email: the verification page directs you to the application terminal, where the link is printed immediately. To deliver verification links by email, configure SMTP below.
 
 Browser POST requests require a CSRF token; the Telegram and WhatsApp webhooks instead validate their provider secrets/signatures. Session cookies are HttpOnly and SameSite=Lax, and Secure outside debug mode. Login and signup are limited to five failed attempts per email and IP in a rolling 15-minute window.
 
-Contacts, transactions, alerts, and replay history created for an account are scoped to that user. Existing database rows are preserved but remain unassigned and are not shown in user dashboards. Optional Gmail ingestion is not yet linked to an account; parsed Gmail rows remain unassigned.
+Contacts, transactions, alerts, inbox records, and replay history are scoped to the owning account. IMAP ownership is determined by matching `IMAP_USERNAME` to a verified Monetra account email. Existing database rows are preserved but remain unassigned and are not shown in user dashboards. Optional Gmail API ingestion remains separate and its parsed rows are unassigned.
 
 The detector's default risk threshold is `0.8`, configured in `app/config.py` and overridable with `RISK_THRESHOLD` in `.env`. Run the test suite with:
 
@@ -120,6 +120,25 @@ Configure the Meta webhook callback URL as `https://<public-host>/whatsapp/webho
 
 Voice escalation defaults to `VOICE_PROVIDER=log`, which logs the message instead of placing a call. To enable Twilio, set `VOICE_PROVIDER=twilio` and provide `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and `TWILIO_TO_NUMBER`. The call uses a short spoken message; the configured `TWILIO_TO_NUMBER` is the call recipient.
 
+### IMAP bank-alert inbox
+
+The **Inbox** page reads unread bank-alert messages over IMAP when enabled. Set
+`IMAP_ENABLED=1`, `IMAP_HOST` (default `imap.gmail.com`), `IMAP_USERNAME` to the
+verified Monetra account email that owns the inbox, and `IMAP_PASSWORD` to an
+app password. Optionally set `IMAP_FROM_FILTER` to the bank's sender address
+and `IMAP_POLL_INTERVAL_SECONDS` (default `30`). For Gmail, use an app password
+with IMAP enabled; do not use your regular account password. Keep the app
+password private in `.env`.
+
+The worker checks unread messages in the background, and **Check inbox now**
+performs a one-time poll. It extracts `text/plain` only, ignores HTML and
+attachments, and marks messages seen after processing. SilverShield retains
+the sender, message ID, timestamp, and parsed transaction fields for duplicate
+checks and alert display. It never stores the subject or email body. Messages
+that cannot be parsed are marked seen and shown as unparsed without retaining
+their text. The paste form follows the same parser, scoring, and alert path and
+also discards the pasted text.
+
 ### Optional read-only Gmail ingestion
 
 Synthetic scenarios remain the default. To enable Gmail polling:
@@ -129,7 +148,7 @@ Synthetic scenarios remain the default. To enable Gmail polling:
 3. Install dependencies from `requirements.txt`, then run `python -m app.gmail_ingestion` once to complete Google's local OAuth flow. This requests only `gmail.readonly` and writes the OAuth token to `token.json` (or `GMAIL_TOKEN_FILE`); the token file is git-ignored.
 4. Set `GMAIL_INGESTION_ENABLED=1`. Optionally set `GMAIL_QUERY` to a Gmail search query that limits messages to your bank alerts and `GMAIL_POLL_INTERVAL_SECONDS` to adjust polling cadence. Restart Monetra.
 
-The ingestion worker fetches plain-text message parts, passes only subject/body/timestamp to the parser, and discards the message after parsing. SQLite stores extracted transaction fields and processed Gmail message IDs only; email bodies and subjects are not logged or stored. The onboarding Connect button remains a simulation and does not start Gmail ingestion.
+The Gmail API worker remains a separate optional integration. It fetches plain-text message parts, passes only subject/body/timestamp to the parser, and discards the message after parsing. SQLite stores extracted transaction fields and processed Gmail message IDs only; email bodies and subjects are not logged or stored.
 
 ## Threshold experiment
 
@@ -148,11 +167,12 @@ It evaluates thresholds from `0.50` to `0.95` in `0.05` increments, writes preci
 | Parsing, features, model, database, dashboard | Real local processing and SQLite persistence | Demo data is synthetic unless Gmail ingestion is separately enabled |
 | Telegram delivery | Real when bot token, webhook secret, and contact are configured | No message is sent without those credentials |
 | WhatsApp delivery | Real through Meta Cloud API or the Twilio WhatsApp sandbox when the selected provider is configured | Meta requires an approved template outside its 24-hour messaging window; Twilio sandbox replies use text (`1` / `2`) instead of buttons |
-| Gmail ingestion | Optional real read-only Gmail API polling after OAuth setup | The onboarding inbox step is still a simulation |
+| Inbox email reading | Real IMAP polling and paste-to-analyze flow | IMAP polling is off by default; parsed transaction fields and minimal message metadata are stored, never message text |
+| Gmail API ingestion | Optional real read-only Gmail API polling after OAuth setup | Separate integration; parsed Gmail rows remain unassigned |
 | Voice escalation | Real Twilio call when configured; otherwise log-only | Default provider logs a text-to-speech message and makes no call |
-| Bank emails | Synthetic scenario messages by default | No bank connection is provided |
+| Bank emails | Synthetic scenarios by default; optional user-authorized IMAP alert reading | No bank connection or transaction controls are provided |
 | Account signup, password login, logout, and email verification | Real local accounts, password hashes, and single-use verification tokens; SMTP delivers verification emails when configured | By default, the verification link is printed to the application console; password recovery is not implemented |
-| Onboarding inbox step | Simulated | “Connect your inbox (demo)” does not authenticate, connect to Gmail, or read email |
+| Onboarding inbox step | Connects users to the Inbox page | The demo mailbox can be exercised by pasting a sample alert without credentials |
 | Bank hold | Not implemented | Future scope; Monetra cannot block or reverse a bank transaction |
 
 ## Limitations

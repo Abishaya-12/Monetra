@@ -806,7 +806,8 @@ footer {
 }
 
 .contact-form input,
-.contact-form select {
+.contact-form select,
+.contact-form textarea {
   width: 100%;
   min-height: 42px;
   padding: 9px 11px;
@@ -819,9 +820,23 @@ footer {
 }
 
 .contact-form input:focus,
-.contact-form select:focus {
+.contact-form select:focus,
+.contact-form textarea:focus {
   outline: 3px solid #d5efec;
   border-color: #58a69f;
+}
+
+.contact-form textarea {
+  width: 100%;
+  min-height: 150px;
+  padding: 11px;
+  color: #172a3a;
+  background: #fbfcfd;
+  border: 1px solid #dce5eb;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+  resize: vertical;
 }
 
 .contact-form .onboarding-footnote {

@@ -550,6 +550,114 @@ def home():
     )
 
 
+@bp.route("/inbox", methods=["GET", "POST"])
+@verified_required
+def inbox():
+    """Display parsed bank alerts and provide manual check/paste actions."""
+    database = get_db()
+    user_id = int(g.user["id"])
+    service = current_app.extensions["imap_ingestion_service"]
+    message = None
+    error = None
+
+    if request.method == "POST":
+        action = request.form.get("action", "")
+        if action == "check":
+            if not current_app.config.get("IMAP_ENABLED"):
+                error = "IMAP polling is disabled. Configure IMAP_ENABLED=1 to connect an inbox."
+            else:
+                try:
+                    count = service.poll_once(user_id=user_id)
+                except Exception as polling_error:
+                    current_app.logger.error(
+                        "Manual IMAP check failed (%s); message content was not logged",
+                        type(polling_error).__name__,
+                    )
+                    error = (
+                        "Could not check the connected inbox. Verify the IMAP "
+                        "settings and that IMAP_USERNAME matches your account email."
+                    )
+                else:
+                    message = (
+                        f"Inbox checked. {count} parsed transaction(s) stored."
+                    )
+        elif action == "paste":
+            subject = request.form.get("subject", "").strip()[:500]
+            body = request.form.get("email_text", "")
+            if not body.strip():
+                error = "Paste the bank alert email text to analyze it."
+            elif len(body) > 250_000:
+                error = "The pasted email is too large to analyze."
+            else:
+                try:
+                    transaction_id, flagged = service.ingest_pasted_email(
+                        user_id, subject, body
+                    )
+                except Exception as ingestion_error:
+                    current_app.logger.error(
+                        "Pasted alert processing failed (%s); message content was not logged",
+                        type(ingestion_error).__name__,
+                    )
+                    error = "Could not analyze the pasted alert. Please try again."
+                else:
+                    if transaction_id is None:
+                        error = (
+                            "This email could not be parsed. Include the amount, "
+                            "debit or credit, date, receiver, and account last four digits."
+                        )
+                    else:
+                        verdict = "Suspicious" if flagged else "Normal"
+                        message = (
+                            f"Email analyzed as {verdict} "
+                            f"(transaction #{transaction_id})."
+                        )
+        else:
+            abort(400, description="Choose an inbox action.")
+
+    emails = [
+        dict(row)
+        for row in database.execute(
+            """
+            SELECT i.id, i.sender, i.received_at, i.parse_status,
+                   t.amount, t.receiver, t.risk_score,
+                   (SELECT a.status FROM alerts a
+                    WHERE a.transaction_id = t.id
+                    ORDER BY a.id DESC LIMIT 1) AS alert_status
+            FROM inbox_messages i
+            LEFT JOIN transactions t ON t.id = i.transaction_id
+            WHERE i.user_id = ?
+            ORDER BY i.processed_at DESC, i.id DESC
+            LIMIT 20
+            """,
+            (user_id,),
+        )
+    ]
+    sync_state = database.execute(
+        "SELECT last_checked_at FROM imap_sync_state WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    imap_configured = bool(
+        current_app.config.get("IMAP_ENABLED")
+        and current_app.config.get("IMAP_HOST")
+        and current_app.config.get("IMAP_USERNAME")
+        and current_app.config.get("IMAP_PASSWORD")
+    )
+    return render_template(
+        "inbox.html",
+        emails=emails,
+        message=message,
+        error=error,
+        last_checked=sync_state["last_checked_at"] if sync_state else None,
+        imap_enabled=bool(current_app.config.get("IMAP_ENABLED")),
+        imap_configured=imap_configured,
+        setup_url=(
+            url_for("main.onboarding", step=int(g.user["onboarding_step"]))
+            if g.user["onboarding_completed_at"] is None
+            else None
+        ),
+    )
+
+
 @bp.route("/onboarding/<int:step>", methods=["GET", "POST"])
 def onboarding(step: int):
     """Run the mock email-consent and family-contact setup flow."""

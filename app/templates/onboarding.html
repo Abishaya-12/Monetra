@@ -36,20 +36,22 @@
 
         {% if step == 1 %}
           <p class="eyebrow">STEP 1 OF 3</p>
-          <h1>Connect your inbox (demo)</h1>
-          <p class="onboarding-lead">Review this inbox simulation before you continue.</p>
+          <h1>Connect your inbox</h1>
+          <p class="onboarding-lead">SilverShield reads only bank alert emails from the inbox you connect and stores amount, time and receiver, never the email text. This demo uses a demo inbox.</p>
           <div class="mock-consent">
             <div class="consent-icon" aria-hidden="true">@</div>
             <div>
-              <strong>Inbox connection simulation</strong>
-              <p>This is a simulation only. Monetra will not sign in, connect to Gmail, or read any email.</p>
+              <strong>Private bank-alert monitoring</strong>
+              <p>Connect IMAP in your local settings, or use the Inbox page to paste a bank alert email.</p>
             </div>
           </div>
           <form method="post">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button class="onboarding-primary" type="submit">Connect</button>
+            <button class="onboarding-primary" type="submit">Continue to contacts</button>
           </form>
-          <p class="onboarding-footnote">Simulation only: Connect advances this demo setup and does not connect an inbox.</p>
+          <p class="onboarding-footnote">
+            <a class="text-link" href="{{ url_for('main.inbox') }}">Open Inbox to check or paste a bank alert</a>
+          </p>
         {% elif step == 2 %}
           <p class="eyebrow">STEP 2 OF 3</p>
           <h1>Add family contact</h1>
@@ -78,7 +80,7 @@
           </form>
         {% endif %}
       </section>
-      <p class="onboarding-privacy">No email account is accessed. Setup information stays in the local Monetra database.</p>
+      <p class="onboarding-privacy">Only parsed transaction fields are stored in the local database; email text is discarded.</p>
     </main>
   </body>
 </html>
