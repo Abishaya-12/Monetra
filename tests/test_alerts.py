@@ -457,7 +457,7 @@ class AlertTests(unittest.TestCase):
         transaction = {"direction": "debit", "amount": 50, "receiver": "Shop"}
         detection = Detection(0.8, "Unusual pattern", True)
         with (
-            patch("app.alerts.WhatsAppNotifier") as whatsapp_factory,
+            patch("app.alerts.create_whatsapp_notifier") as whatsapp_factory,
             patch("app.alerts.TelegramNotifier") as telegram_factory,
             patch("builtins.print") as console_print,
         ):
@@ -466,6 +466,7 @@ class AlertTests(unittest.TestCase):
             dispatcher = create_alert_dispatcher(
                 {
                     "DATABASE": self.database_path,
+                    "WHATSAPP_PROVIDER": "meta",
                     "WHATSAPP_ACCESS_TOKEN": "whatsapp-token",
                     "WHATSAPP_PHONE_NUMBER_ID": "phone-id",
                     "TELEGRAM_BOT_TOKEN": "telegram-token",

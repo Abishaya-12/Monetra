@@ -6,6 +6,7 @@ import math
 import re
 import secrets
 import sqlite3
+from base64 import b64encode
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -27,7 +28,7 @@ from flask import (
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from .alerts import WhatsAppNotifier, update_alert_status
+from .alerts import create_whatsapp_notifier, update_alert_status
 from .db import get_db
 from .detector import Detection
 from .email_sender import BrevoEmailSender, ConsoleEmailSender, SmtpEmailSender
@@ -57,6 +58,7 @@ def csrf_protect() -> Response | None:
     if request.method != "POST" or request.endpoint in {
         "main.telegram_webhook",
         "main.whatsapp_webhook",
+        "main.twilio_whatsapp_webhook",
     }:
         return None
 
@@ -733,10 +735,13 @@ def whatsapp_test():
             (user_id,),
         )
     ]
-    credentials_configured = bool(
-        current_app.config.get("WHATSAPP_ACCESS_TOKEN")
-        and current_app.config.get("WHATSAPP_PHONE_NUMBER_ID")
-    )
+    try:
+        notifier = create_whatsapp_notifier(current_app.config)
+        notifier_configuration_error = None
+    except ValueError as configuration_error:
+        notifier = None
+        notifier_configuration_error = str(configuration_error)
+    credentials_configured = notifier is not None
     error = None
     success = None
     status_code = 200
@@ -753,9 +758,8 @@ def whatsapp_test():
             error = "Choose a saved contact with a WhatsApp number."
             status_code = 400
         elif not credentials_configured:
-            error = (
-                "WhatsApp is not configured. Set the Meta access token and "
-                "phone number ID in .env."
+            error = notifier_configuration_error or (
+                "WhatsApp is not configured for the selected provider."
             )
             status_code = 503
         else:
@@ -788,21 +792,12 @@ def whatsapp_test():
             )
             alert_id = int(alert_cursor.lastrowid)
             database.commit()
-
             try:
-                notifier = WhatsAppNotifier(
-                    access_token=str(current_app.config["WHATSAPP_ACCESS_TOKEN"]),
-                    phone_number_id=str(
-                        current_app.config["WHATSAPP_PHONE_NUMBER_ID"]
-                    ),
-                    template_name=str(
-                        current_app.config["WHATSAPP_TEMPLATE_NAME"]
-                    ),
-                    template_language=str(
-                        current_app.config["WHATSAPP_TEMPLATE_LANGUAGE"]
-                    ),
-                    api_version=str(current_app.config["WHATSAPP_API_VERSION"]),
-                )
+                if notifier is None:
+                    raise RuntimeError(
+                        notifier_configuration_error
+                        or "WhatsApp is not configured for the selected provider."
+                    )
                 notifier.send_alert(
                     alert_id,
                     transaction_data,
@@ -830,9 +825,14 @@ def whatsapp_test():
                 error = f"delivery failed: {reason}"
                 status_code = 502
             else:
+                provider = str(
+                    current_app.config.get("WHATSAPP_PROVIDER", "meta")
+                ).lower()
+                delivery_type = "message" if provider == "twilio" else "template"
                 success = (
-                    f"Meta accepted the test template for {contact['name']}. "
-                    f"Test alert #{alert_id} is ready for webhook replies."
+                    f"{provider.title()} accepted the test {delivery_type} for "
+                    f"{contact['name']}. Test alert #{alert_id} is ready for "
+                    "webhook replies."
                 )
 
     recent_tests = [
@@ -1155,37 +1155,129 @@ def whatsapp_webhook():
                         payload.split(":")[2],
                     )
                     number = sender.lstrip("+")
-                    access_token = str(
-                        current_app.config.get("WHATSAPP_ACCESS_TOKEN") or ""
-                    )
-                    phone_number_id = str(
-                        current_app.config.get("WHATSAPP_PHONE_NUMBER_ID") or ""
-                    )
-                    if number and access_token and phone_number_id:
-                        notifier = WhatsAppNotifier(
-                            access_token=access_token,
-                            phone_number_id=phone_number_id,
-                            template_name=str(
-                                current_app.config.get(
-                                    "WHATSAPP_TEMPLATE_NAME", "monetra_alert"
-                                )
-                            ),
-                            template_language=str(
-                                current_app.config.get(
-                                    "WHATSAPP_TEMPLATE_LANGUAGE", "en"
-                                )
-                            ),
-                            api_version=str(
-                                current_app.config.get(
-                                    "WHATSAPP_API_VERSION", "v21.0"
-                                )
-                            ),
-                        )
+                    try:
+                        notifier = create_whatsapp_notifier(current_app.config)
+                    except ValueError:
+                        notifier = None
+                    if number and notifier is not None:
                         try:
                             notifier.send_confirmation(number, alert_id, status)
-                        except RuntimeError as error:
+                        except (
+                            RuntimeError,
+                            ValueError,
+                            UnicodeError,
+                            HTTPException,
+                            OSError,
+                        ) as error:
                             current_app.logger.error(
                                 "WhatsApp confirmation delivery failed: %s",
                                 error,
                             )
     return jsonify(status="ok")
+
+
+@bp.post("/twilio/whatsapp/webhook")
+def twilio_whatsapp_webhook():
+    """Verify Twilio's signature, apply text replies, and return empty TwiML."""
+    auth_token = str(current_app.config.get("TWILIO_AUTH_TOKEN") or "").strip()
+    supplied_signature = request.headers.get("X-Twilio-Signature", "")
+    if not auth_token or not supplied_signature:
+        return "", 403
+
+    public_url = str(
+        current_app.config.get("TWILIO_WEBHOOK_URL") or request.url
+    )
+    signature_input = public_url + "".join(
+        f"{key}{request.form.get(key, '')}" for key in sorted(request.form.keys())
+    )
+    expected_signature = b64encode(
+        hmac.new(
+            auth_token.encode("utf-8"),
+            signature_input.encode("utf-8"),
+            hashlib.sha1,
+        ).digest()
+    ).decode("ascii")
+    if not hmac.compare_digest(expected_signature, supplied_signature):
+        return "", 403
+
+    sender = request.form.get("From", "").strip()
+    if sender.lower().startswith("whatsapp:"):
+        sender = sender[len("whatsapp:"):]
+    sender = sender.lstrip("+")
+    body = request.form.get("Body", "").strip().casefold()
+    status_by_reply = {
+        "1": "blocked",
+        "block": "blocked",
+        "blocked": "blocked",
+        "2": "confirmed",
+        "me": "confirmed",
+        "yes": "confirmed",
+        "it's me": "confirmed",
+        "its me": "confirmed",
+        "confirm": "confirmed",
+    }
+    new_status = status_by_reply.get(body)
+
+    if re.fullmatch(r"[0-9]{8,15}", sender):
+        database = get_db()
+        contact = database.execute(
+            """
+            SELECT id, user_id
+            FROM contacts
+            WHERE whatsapp_number = ? AND enabled = 1
+            ORDER BY id
+            LIMIT 1
+            """,
+            (sender,),
+        ).fetchone()
+        if contact is not None:
+            inbound_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            database.execute(
+                "UPDATE contacts SET last_inbound_at = ? WHERE id = ?",
+                (inbound_at, contact["id"]),
+            )
+            database.commit()
+
+        if new_status and contact is not None and contact["user_id"] is not None:
+            alert = database.execute(
+                """
+                SELECT a.id
+                FROM transactions t
+                JOIN alerts a ON a.transaction_id = t.id
+                WHERE t.user_id = ?
+                  AND a.status IN ('pending', 'escalated')
+                ORDER BY a.created_at DESC, a.id DESC
+                LIMIT 1
+                """,
+                (contact["user_id"],),
+            ).fetchone()
+            if alert is not None:
+                alert_id = int(alert["id"])
+                try:
+                    updated = update_alert_status(
+                        database, f"alert:{alert_id}:{new_status}"
+                    )
+                except ValueError:
+                    updated = False
+                if updated:
+                    try:
+                        notifier = create_whatsapp_notifier(current_app.config)
+                        if notifier is not None:
+                            notifier.send_confirmation(sender, alert_id, new_status)
+                    except (
+                        RuntimeError,
+                        ValueError,
+                        UnicodeError,
+                        HTTPException,
+                        OSError,
+                    ) as error:
+                        current_app.logger.error(
+                            "Twilio WhatsApp confirmation delivery failed: %s",
+                            error,
+                        )
+
+    return Response(
+        "<Response></Response>",
+        status=200,
+        content_type="text/xml",
+    )

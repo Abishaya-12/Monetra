@@ -324,6 +324,105 @@ class WhatsAppNotifier(Notifier):
             raise RuntimeError("WhatsApp did not accept the alert message")
 
 
+class TwilioWhatsAppNotifier(Notifier):
+    """Send WhatsApp text messages through Twilio's sandbox/API."""
+
+    endpoint = "https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
+
+    def __init__(
+        self,
+        account_sid: str,
+        auth_token: str,
+        from_number: str = "whatsapp:+14155238886",
+        timeout_seconds: float = 10,
+    ) -> None:
+        if not account_sid.strip() or not auth_token.strip() or not from_number.strip():
+            raise ValueError("Twilio account SID, auth token, and WhatsApp sender are required")
+        if timeout_seconds <= 0:
+            raise ValueError("Twilio timeout must be positive")
+        self.account_sid = _clean_setting(account_sid)
+        self.auth_token = _clean_setting(auth_token)
+        self.from_number = _clean_setting(from_number)
+        self.timeout_seconds = timeout_seconds
+
+    def send_alert(
+        self,
+        alert_id: int,
+        transaction: Mapping[str, object],
+        detection: Detection,
+        contact: Mapping[str, object] | None,
+    ) -> None:
+        digits = str(contact.get("whatsapp_number", "")) if contact else ""
+        if not re.fullmatch(r"[0-9]{8,15}", digits):
+            raise RuntimeError("A valid WhatsApp contact number is required")
+        body = (
+            f"Monetra alert #{alert_id}: a "
+            f"{_template_text(transaction['direction'], 24)} of "
+            f"{_template_text(transaction['amount'], 24)} to "
+            f"{_template_text(transaction['receiver'], 80)} looks unusual. "
+            f"Risk {detection.risk_score:.2f}. "
+            f"{_template_text(detection.reason, 180)}. "
+            "Reply 1 to BLOCK or 2 if it was YOU."
+        )
+        self._post_message(
+            {
+                "From": self.from_number,
+                "To": f"whatsapp:+{digits}",
+                "Body": body,
+            }
+        )
+
+    def send_confirmation(self, number: str, alert_id: int, status: str) -> None:
+        """Confirm the alert status to the responding WhatsApp contact."""
+        digits = str(number).removeprefix("+")
+        if not re.fullmatch(r"[0-9]{8,15}", digits):
+            raise RuntimeError("A valid WhatsApp contact number is required")
+        if status not in {"blocked", "confirmed"}:
+            raise ValueError("WhatsApp confirmation status must be blocked or confirmed")
+        self._post_message(
+            {
+                "From": self.from_number,
+                "To": f"whatsapp:+{digits}",
+                "Body": f"Alert #{alert_id} marked as {status}.",
+            }
+        )
+
+    def _post_message(self, fields: Mapping[str, str]) -> None:
+        data = urlencode(fields).encode("utf-8")
+        credentials = b64encode(
+            f"{self.account_sid}:{self.auth_token}".encode("utf-8")
+        ).decode("ascii")
+        request = Request(
+            self.endpoint.format(account_sid=self.account_sid),
+            data=data,
+            headers={
+                "Authorization": f"Basic {credentials}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=self.timeout_seconds) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except HTTPError as error:
+            try:
+                result = json.loads(error.read().decode("utf-8"))
+                message = result.get("message") if isinstance(result, dict) else None
+            except (ValueError, UnicodeError, OSError, HTTPException):
+                message = None
+            raise RuntimeError(
+                str(message or f"Twilio WhatsApp delivery failed with HTTP {error.code}")
+            ) from error
+        except (ValueError, UnicodeError, HTTPException, OSError, URLError) as error:
+            raise RuntimeError(f"Twilio WhatsApp delivery failed: {error}") from error
+
+        if not isinstance(result, dict) or not result.get("sid"):
+            message = result.get("message") if isinstance(result, dict) else None
+            raise RuntimeError(
+                str(message or "Twilio did not accept the WhatsApp message")
+            )
+
+
 class RoutingNotifier(Notifier):
     """Choose the best configured channel for each contact."""
 
@@ -452,29 +551,46 @@ def update_alert_status(database: sqlite3.Connection, callback_data: str) -> boo
     return False
 
 
+def create_whatsapp_notifier(
+    config: Mapping[str, object],
+) -> WhatsAppNotifier | TwilioWhatsAppNotifier | None:
+    """Create the configured WhatsApp provider when all its credentials exist."""
+    provider = _clean_setting(config.get("WHATSAPP_PROVIDER", "meta")).lower()
+    if provider == "meta":
+        access_token = _clean_setting(config.get("WHATSAPP_ACCESS_TOKEN"))
+        phone_number_id = _clean_setting(config.get("WHATSAPP_PHONE_NUMBER_ID"))
+        if not access_token or not phone_number_id:
+            return None
+        return WhatsAppNotifier(
+            access_token=access_token,
+            phone_number_id=phone_number_id,
+            template_name=_clean_setting(
+                config.get("WHATSAPP_TEMPLATE_NAME", "monetra_alert")
+            ),
+            template_language=_clean_setting(
+                config.get("WHATSAPP_TEMPLATE_LANGUAGE", "en")
+            ),
+            api_version=_clean_setting(config.get("WHATSAPP_API_VERSION", "v21.0")),
+        )
+    if provider == "twilio":
+        account_sid = _clean_setting(config.get("TWILIO_ACCOUNT_SID"))
+        auth_token = _clean_setting(config.get("TWILIO_AUTH_TOKEN"))
+        from_number = _clean_setting(
+            config.get("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886")
+        )
+        if not account_sid or not auth_token or not from_number:
+            return None
+        return TwilioWhatsAppNotifier(account_sid, auth_token, from_number)
+    raise ValueError("WHATSAPP_PROVIDER must be 'meta' or 'twilio'")
+
+
 def create_alert_dispatcher(config: Mapping[str, object]) -> "AlertDispatcher":
     """Build a dispatcher with per-contact WhatsApp, Telegram, or console routing."""
     telegram_token = str(config.get("TELEGRAM_BOT_TOKEN") or "")
     telegram_notifier = (
         TelegramNotifier(telegram_token) if telegram_token else None
     )
-    whatsapp_token = str(config.get("WHATSAPP_ACCESS_TOKEN") or "")
-    whatsapp_phone_id = str(config.get("WHATSAPP_PHONE_NUMBER_ID") or "")
-    whatsapp_notifier = (
-        WhatsAppNotifier(
-            access_token=whatsapp_token,
-            phone_number_id=whatsapp_phone_id,
-            template_name=str(
-                config.get("WHATSAPP_TEMPLATE_NAME", "monetra_alert")
-            ),
-            template_language=str(
-                config.get("WHATSAPP_TEMPLATE_LANGUAGE", "en")
-            ),
-            api_version=str(config.get("WHATSAPP_API_VERSION", "v21.0")),
-        )
-        if whatsapp_token and whatsapp_phone_id
-        else None
-    )
+    whatsapp_notifier = create_whatsapp_notifier(config)
     voice_provider_name = str(config.get("VOICE_PROVIDER", "log")).lower()
     if voice_provider_name == "log":
         voice_provider = LogVoiceProvider()

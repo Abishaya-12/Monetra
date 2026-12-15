@@ -147,7 +147,7 @@ It evaluates thresholds from `0.50` to `0.95` in `0.05` increments, writes preci
 | --- | --- | --- |
 | Parsing, features, model, database, dashboard | Real local processing and SQLite persistence | Demo data is synthetic unless Gmail ingestion is separately enabled |
 | Telegram delivery | Real when bot token, webhook secret, and contact are configured | No message is sent without those credentials |
-| WhatsApp delivery | Real Meta Cloud API template delivery when credentials and an approved template are configured | Requires a verified webhook and WhatsApp contact number |
+| WhatsApp delivery | Real through Meta Cloud API or the Twilio WhatsApp sandbox when the selected provider is configured | Meta requires an approved template outside its 24-hour messaging window; Twilio sandbox replies use text (`1` / `2`) instead of buttons |
 | Gmail ingestion | Optional real read-only Gmail API polling after OAuth setup | The onboarding inbox step is still a simulation |
 | Voice escalation | Real Twilio call when configured; otherwise log-only | Default provider logs a text-to-speech message and makes no call |
 | Bank emails | Synthetic scenario messages by default | No bank connection is provided |
