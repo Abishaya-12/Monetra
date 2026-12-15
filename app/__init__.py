@@ -4,9 +4,9 @@ import os
 import secrets
 from pathlib import Path
 
-from dotenv import load_dotenv
-from flask import Flask
-from werkzeug.middleware.proxy_fix import ProxyFix
+from dotenv import load_dotenv  # type: ignore[import-not-found]  # pyright: ignore[reportMissingImports]
+from flask import Flask  # type: ignore[import-not-found]  # pyright: ignore[reportMissingImports]
+from werkzeug.middleware.proxy_fix import ProxyFix  # type: ignore[import-not-found]  # pyright: ignore[reportMissingImports]
 
 from .alerts import create_alert_dispatcher
 from .config import DEFAULT_RISK_THRESHOLD
@@ -64,10 +64,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         ),
         TELEGRAM_BOT_TOKEN=os.environ.get("TELEGRAM_BOT_TOKEN"),
         TELEGRAM_WEBHOOK_SECRET=os.environ.get("TELEGRAM_WEBHOOK_SECRET"),
-        WHATSAPP_ACCESS_TOKEN=os.environ.get("WHATSAPP_ACCESS_TOKEN", ""),
-        WHATSAPP_PHONE_NUMBER_ID=os.environ.get("WHATSAPP_PHONE_NUMBER_ID", ""),
-        WHATSAPP_VERIFY_TOKEN=os.environ.get("WHATSAPP_VERIFY_TOKEN", ""),
-        WHATSAPP_APP_SECRET=os.environ.get("WHATSAPP_APP_SECRET", ""),
+        WHATSAPP_ACCESS_TOKEN=os.environ.get("WHATSAPP_ACCESS_TOKEN", "").strip(),
+        WHATSAPP_PHONE_NUMBER_ID=os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "").strip(),
+        WHATSAPP_VERIFY_TOKEN=os.environ.get("WHATSAPP_VERIFY_TOKEN", "").strip(),
+        WHATSAPP_APP_SECRET=os.environ.get("WHATSAPP_APP_SECRET", "").strip(),
         WHATSAPP_TEMPLATE_NAME=os.environ.get(
             "WHATSAPP_TEMPLATE_NAME", "monetra_alert"
         ),
