@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from contextlib import closing
 from datetime import datetime, timezone
 from html import escape
+from http.client import HTTPException
 from threading import Timer
 from typing import Callable
 from urllib.error import HTTPError, URLError
@@ -283,36 +284,33 @@ class WhatsAppNotifier(Notifier):
         self._post_message(payload)
 
     def _post_message(self, payload: Mapping[str, object]) -> None:
-        request = Request(
-            (
-                "https://graph.facebook.com/"
-                f"{self.api_version}/{self.phone_number_id}/messages"
-            ),
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.access_token}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
         try:
+            request = Request(
+                (
+                    "https://graph.facebook.com/"
+                    f"{self.api_version}/{self.phone_number_id}/messages"
+                ),
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {self.access_token}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
             with urlopen(request, timeout=self.timeout_seconds) as response:
                 result = json.loads(response.read().decode("utf-8"))
         except HTTPError as error:
             try:
                 detail = json.loads(error.read().decode("utf-8"))
                 message = detail.get("error", {}).get("message")
-            except (json.JSONDecodeError, UnicodeDecodeError, AttributeError):
+            except (ValueError, UnicodeError, HTTPException, OSError, AttributeError):
                 message = None
             reason = str(message or error.reason or "Meta API rejected the message")
             raise RuntimeError(reason) from error
-        except (
-            URLError,
-            TimeoutError,
-            json.JSONDecodeError,
-            UnicodeDecodeError,
-        ) as error:
-            raise RuntimeError("WhatsApp alert delivery failed") from error
+        except (ValueError, UnicodeError, HTTPException, OSError) as error:
+            raise RuntimeError(
+                f"WhatsApp alert delivery failed: {error}"
+            ) from error
         messages = result.get("messages") if isinstance(result, dict) else None
         if not isinstance(messages, list) or not messages:
             raise RuntimeError("WhatsApp did not accept the alert message")

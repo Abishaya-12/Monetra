@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from datetime import datetime, timezone
+from http.client import HTTPException
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -142,6 +143,26 @@ class WhatsAppDemoTests(unittest.TestCase):
             for button in payload["interactive"]["action"]["buttons"]
         ]
         self.assertEqual(titles, ["Block", "It's me"])
+
+    def test_delivery_failures_are_reported_without_server_error(self):
+        failures = (
+            ValueError("invalid request value"),
+            UnicodeError("invalid response encoding"),
+            HTTPException("HTTP protocol failure"),
+            OSError("network unavailable"),
+        )
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                with patch("app.alerts.urlopen", side_effect=failure):
+                    response = csrf_post(
+                        self.client,
+                        "/whatsapp/test",
+                        data={"contact_id": str(self.contact_id)},
+                    )
+
+                self.assertEqual(response.status_code, 502)
+                self.assertIn(b"delivery failed:", response.data)
+                self.assertIn(str(failure).encode(), response.data)
 
     def test_test_messenger_requires_meta_credentials(self):
         self.app.config["WHATSAPP_ACCESS_TOKEN"] = ""

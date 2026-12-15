@@ -1,10 +1,12 @@
 """Tests for app setup and database schema."""
 
+import os
 import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from flask import url_for
 
@@ -12,6 +14,33 @@ from app import create_app
 
 
 class AppTests(unittest.TestCase):
+    def test_whatsapp_credentials_are_stripped_from_environment(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch("app.load_dotenv"),
+                patch.dict(
+                    os.environ,
+                    {
+                        "FLASK_DEBUG": "0",
+                        "SECRET_KEY": "test-secret",
+                        "WHATSAPP_ACCESS_TOKEN": " token-with-newline\n",
+                        "WHATSAPP_PHONE_NUMBER_ID": " 123456789 \n",
+                    },
+                    clear=True,
+                ),
+            ):
+                app = create_app(
+                    {
+                        "TESTING": True,
+                        "DATABASE": str(Path(temp_dir) / "config.sqlite"),
+                    }
+                )
+
+        self.assertEqual(
+            app.config["WHATSAPP_ACCESS_TOKEN"], "token-with-newline"
+        )
+        self.assertEqual(app.config["WHATSAPP_PHONE_NUMBER_ID"], "123456789")
+
     def test_proxy_fix_generates_https_external_urls(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "test.sqlite"

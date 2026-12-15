@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from http.client import HTTPException
 from typing import Callable
 
 from flask import (
@@ -788,27 +789,33 @@ def whatsapp_test():
             alert_id = int(alert_cursor.lastrowid)
             database.commit()
 
-            notifier = WhatsAppNotifier(
-                access_token=str(current_app.config["WHATSAPP_ACCESS_TOKEN"]),
-                phone_number_id=str(
-                    current_app.config["WHATSAPP_PHONE_NUMBER_ID"]
-                ),
-                template_name=str(
-                    current_app.config["WHATSAPP_TEMPLATE_NAME"]
-                ),
-                template_language=str(
-                    current_app.config["WHATSAPP_TEMPLATE_LANGUAGE"]
-                ),
-                api_version=str(current_app.config["WHATSAPP_API_VERSION"]),
-            )
             try:
+                notifier = WhatsAppNotifier(
+                    access_token=str(current_app.config["WHATSAPP_ACCESS_TOKEN"]),
+                    phone_number_id=str(
+                        current_app.config["WHATSAPP_PHONE_NUMBER_ID"]
+                    ),
+                    template_name=str(
+                        current_app.config["WHATSAPP_TEMPLATE_NAME"]
+                    ),
+                    template_language=str(
+                        current_app.config["WHATSAPP_TEMPLATE_LANGUAGE"]
+                    ),
+                    api_version=str(current_app.config["WHATSAPP_API_VERSION"]),
+                )
                 notifier.send_alert(
                     alert_id,
                     transaction_data,
                     Detection(0.0, reason, False),
                     contact,
                 )
-            except RuntimeError as delivery_error:
+            except (
+                RuntimeError,
+                ValueError,
+                UnicodeError,
+                HTTPException,
+                OSError,
+            ) as delivery_error:
                 current_app.logger.error(
                     "WhatsApp test delivery failed for user %s, alert %s",
                     user_id,
