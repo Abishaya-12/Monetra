@@ -20,6 +20,7 @@ from app.alerts import (
     create_whatsapp_notifier,
 )
 from app.detector import Detection
+from tests.helpers import csrf_post
 
 
 class TwilioWhatsAppTests(unittest.TestCase):
@@ -274,6 +275,48 @@ class TwilioWhatsAppTests(unittest.TestCase):
             }
         )
         self.assertIsInstance(notifier, WhatsAppNotifier)
+
+    def test_whatsapp_test_route_uses_configured_twilio_provider(self):
+        with closing(sqlite3.connect(self.database_path)) as database:
+            user = database.execute(
+                """
+                INSERT INTO users (
+                    email, password_hash, email_verified_at,
+                    onboarding_completed_at, created_at
+                ) VALUES (
+                    'onboarded@example.com', 'unused-test-hash',
+                    '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:00:00+00:00'
+                )
+                """
+            )
+            contact = database.execute(
+                """
+                INSERT INTO contacts (user_id, name, whatsapp_number)
+                VALUES (?, 'Twilio contact', '919876543210')
+                """,
+                (user.lastrowid,),
+            )
+            database.commit()
+
+        with self.client.session_transaction() as user_session:
+            user_session["user_id"] = int(user.lastrowid)
+        response_context = MagicMock()
+        response_context.__enter__.return_value.read.return_value = (
+            b'{"sid":"SM123"}'
+        )
+        with patch("app.alerts.urlopen", return_value=response_context) as urlopen:
+            response = csrf_post(
+                self.client,
+                "/whatsapp/test",
+                data={"contact_id": str(contact.lastrowid)},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Twilio accepted the test message", response.data)
+        request = urlopen.call_args.args[0]
+        self.assertIn("api.twilio.com", request.full_url)
 
     def test_new_twilio_settings_are_cleaned_from_environment(self):
         environment = {
