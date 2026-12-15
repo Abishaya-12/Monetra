@@ -29,7 +29,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from .alerts import WhatsAppNotifier, update_alert_status
 from .db import get_db
 from .detector import Detection
-from .email_sender import ConsoleEmailSender, SmtpEmailSender
+from .email_sender import BrevoEmailSender, ConsoleEmailSender, SmtpEmailSender
 from .replay import dashboard_snapshot
 
 bp = Blueprint("main", __name__)
@@ -89,7 +89,8 @@ def inject_email_delivery_status() -> dict[str, bool]:
     """Expose whether account verification emails use a configured SMTP sender."""
     return {
         "email_delivery_configured": isinstance(
-            current_app.extensions.get("email_sender"), SmtpEmailSender
+            current_app.extensions.get("email_sender"),
+            (BrevoEmailSender, SmtpEmailSender),
         )
     }
 

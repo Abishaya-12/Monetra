@@ -45,6 +45,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         SMTP_PASSWORD=os.environ.get("SMTP_PASSWORD", ""),
         SMTP_FROM_EMAIL=os.environ.get("SMTP_FROM_EMAIL", ""),
         SMTP_USE_TLS=os.environ.get("SMTP_USE_TLS", "1") == "1",
+        BREVO_API_KEY=os.environ.get("BREVO_API_KEY", ""),
+        EMAIL_FROM=os.environ.get("EMAIL_FROM", ""),
         DATABASE=os.environ.get(
             "MONETRA_DATABASE",
             str(Path(app.instance_path) / "silvershield.sqlite"),

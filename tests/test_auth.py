@@ -173,17 +173,8 @@ class AuthTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertIsNone(verified_at)
 
-    def test_missing_smtp_uses_console_only_in_debug_or_test_mode(self):
-        self.assertIsInstance(
-            create_email_sender({"DEBUG": True}), ConsoleEmailSender
-        )
-        self.assertIsInstance(
-            create_email_sender({"TESTING": True}), ConsoleEmailSender
-        )
-        self.assertIsInstance(
-            create_email_sender({"DEBUG": False, "TESTING": False}),
-            UnconfiguredEmailSender,
-        )
+    def test_missing_email_provider_uses_console_sender(self):
+        self.assertIsInstance(create_email_sender({}), ConsoleEmailSender)
 
     def test_smtp_email_uses_silvershield_subject_and_body(self):
         sender = SmtpEmailSender(

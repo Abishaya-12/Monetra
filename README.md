@@ -92,9 +92,9 @@ python scripts/demo.py
 
 ## Optional integrations
 
-### Verification email (SMTP)
+### Verification email (Brevo or SMTP)
 
-The default email sender prints verification links to the application terminal; it does not send email over the network. The verification page tells you when this mode is active. To deliver links through SMTP, set `SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM_EMAIL` in `.env`. Optionally set `SMTP_USERNAME` and `SMTP_PASSWORD` together. `SMTP_USE_TLS=1` enables STARTTLS. Keep SMTP credentials private. Email verification is required before onboarding and dashboard access.
+To send verification emails through Brevo, set `BREVO_API_KEY` and `EMAIL_FROM` in `.env`. Monetra posts messages to Brevo's transactional email API. If Brevo is not configured, Monetra uses SMTP when `SMTP_HOST` is set; configure `SMTP_PORT` and `SMTP_FROM_EMAIL`, and optionally set `SMTP_USERNAME` and `SMTP_PASSWORD` together. `SMTP_USE_TLS=1` enables STARTTLS. If neither provider is configured, verification links are printed to the application terminal. Keep provider credentials private. Email verification is required before onboarding and dashboard access.
 
 ### Admin alert contacts
 
