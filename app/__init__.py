@@ -1,6 +1,7 @@
 """Flask application setup."""
 
 import os
+import unicodedata
 import secrets
 from pathlib import Path
 
@@ -13,6 +14,18 @@ from .config import DEFAULT_RISK_THRESHOLD
 from .db import init_db
 from .email_sender import create_email_sender
 from .replay import ReplayManager
+
+
+def _clean_env(name: str, default: str = "") -> str:
+    """Read an env var, dropping invisible format characters and whitespace.
+
+    Values copied from web pages or chat apps often carry hidden Unicode
+    direction marks (for example U+2066 and U+2069) that str.strip() keeps.
+    """
+    value = os.environ.get(name, default) or ""
+    return "".join(
+        ch for ch in value if unicodedata.category(ch) != "Cf"
+    ).strip()
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -64,17 +77,13 @@ def create_app(test_config: dict | None = None) -> Flask:
         ),
         TELEGRAM_BOT_TOKEN=os.environ.get("TELEGRAM_BOT_TOKEN"),
         TELEGRAM_WEBHOOK_SECRET=os.environ.get("TELEGRAM_WEBHOOK_SECRET"),
-        WHATSAPP_ACCESS_TOKEN=os.environ.get("WHATSAPP_ACCESS_TOKEN", "").strip(),
-        WHATSAPP_PHONE_NUMBER_ID=os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "").strip(),
-        WHATSAPP_VERIFY_TOKEN=os.environ.get("WHATSAPP_VERIFY_TOKEN", "").strip(),
-        WHATSAPP_APP_SECRET=os.environ.get("WHATSAPP_APP_SECRET", "").strip(),
-        WHATSAPP_TEMPLATE_NAME=os.environ.get(
-            "WHATSAPP_TEMPLATE_NAME", "monetra_alert"
-        ),
-        WHATSAPP_TEMPLATE_LANGUAGE=os.environ.get(
-            "WHATSAPP_TEMPLATE_LANGUAGE", "en"
-        ),
-        WHATSAPP_API_VERSION=os.environ.get("WHATSAPP_API_VERSION", "v21.0"),
+        WHATSAPP_ACCESS_TOKEN=_clean_env("WHATSAPP_ACCESS_TOKEN"),
+        WHATSAPP_PHONE_NUMBER_ID=_clean_env("WHATSAPP_PHONE_NUMBER_ID"),
+        WHATSAPP_VERIFY_TOKEN=_clean_env("WHATSAPP_VERIFY_TOKEN"),
+        WHATSAPP_APP_SECRET=_clean_env("WHATSAPP_APP_SECRET"),
+        WHATSAPP_TEMPLATE_NAME=_clean_env("WHATSAPP_TEMPLATE_NAME", "monetra_alert"),
+        WHATSAPP_TEMPLATE_LANGUAGE=_clean_env("WHATSAPP_TEMPLATE_LANGUAGE", "en"),
+        WHATSAPP_API_VERSION=_clean_env("WHATSAPP_API_VERSION", "v21.0"),
         VOICE_PROVIDER=os.environ.get("VOICE_PROVIDER", "log"),
         TWILIO_ACCOUNT_SID=os.environ.get("TWILIO_ACCOUNT_SID", ""),
         TWILIO_AUTH_TOKEN=os.environ.get("TWILIO_AUTH_TOKEN", ""),
@@ -97,6 +106,12 @@ def create_app(test_config: dict | None = None) -> Flask:
     if not app.config.get("SECRET_KEY"):
         raise RuntimeError("SECRET_KEY must not be empty")
 
+    phone_id = str(app.config.get("WHATSAPP_PHONE_NUMBER_ID") or "")
+    if phone_id and not phone_id.isdigit():
+        app.logger.warning(
+            "WHATSAPP_PHONE_NUMBER_ID should be digits only (the numeric "
+            "'Phone number ID' from Meta API Setup, not the phone number)."
+        )
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     init_db(app)
     app.extensions["email_sender"] = create_email_sender(app.config)

@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import unicodedata
 import sqlite3
 import time
 from abc import ABC, abstractmethod
@@ -112,6 +113,13 @@ class TelegramNotifier(Notifier):
             raise RuntimeError("Telegram rejected the alert message")
 
 
+def _clean_setting(value: object) -> str:
+    """Remove invisible Unicode format characters and surrounding whitespace."""
+    return "".join(
+        ch for ch in str(value or "") if unicodedata.category(ch) != "Cf"
+    ).strip()
+
+
 def _template_text(value: object, max_length: int) -> str:
     """Make a bounded WhatsApp template parameter safe for one text field."""
     sanitized = re.sub(r"\s+", " ", str(value)).strip()
@@ -134,11 +142,11 @@ class WhatsAppNotifier(Notifier):
             raise ValueError("WhatsApp access token and phone number ID are required")
         if timeout_seconds <= 0:
             raise ValueError("WhatsApp timeout must be positive")
-        self.access_token = access_token
-        self.phone_number_id = phone_number_id
-        self.template_name = template_name
-        self.template_language = template_language
-        self.api_version = api_version
+        self.access_token = _clean_setting(access_token)
+        self.phone_number_id = _clean_setting(phone_number_id)
+        self.template_name = _clean_setting(template_name)
+        self.template_language = _clean_setting(template_language)
+        self.api_version = _clean_setting(api_version)
         self.timeout_seconds = timeout_seconds
 
     def send_alert(
