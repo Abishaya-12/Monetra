@@ -93,6 +93,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         TWILIO_WHATSAPP_FROM=(
             _clean_env("TWILIO_WHATSAPP_FROM") or "whatsapp:+14155238886"
         ),
+        TWILIO_CONTENT_SID=_clean_env("TWILIO_CONTENT_SID"),
         TWILIO_WEBHOOK_URL=_clean_env("TWILIO_WEBHOOK_URL"),
         GMAIL_INGESTION_ENABLED=os.environ.get("GMAIL_INGESTION_ENABLED", "0") == "1",
         GMAIL_TOKEN_FILE=os.environ.get("GMAIL_TOKEN_FILE", "token.json"),

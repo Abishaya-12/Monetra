@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import io
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -15,6 +16,9 @@ from unittest.mock import MagicMock, patch
 
 from app import create_app
 from app.alerts import (
+    AlertDispatcher,
+    AwaitingReplyError,
+    SANDBOX_AWAITING_REPLY_NOTE,
     TwilioWhatsAppNotifier,
     WhatsAppNotifier,
     create_whatsapp_notifier,
@@ -103,6 +107,7 @@ class TwilioWhatsAppTests(unittest.TestCase):
             "AC123456789",
             self.auth_token,
             "whatsapp:+14155238886",
+            content_sid="HX123456789",
         )
         with patch("app.alerts.urlopen", return_value=response_context) as urlopen:
             notifier.send_alert(
@@ -128,9 +133,16 @@ class TwilioWhatsAppTests(unittest.TestCase):
         fields = parse_qs(request.data.decode("utf-8"))
         self.assertEqual(fields["From"], ["whatsapp:+14155238886"])
         self.assertEqual(fields["To"], ["whatsapp:+919876543210"])
-        self.assertIn("Monetra alert #42: a debit of 125 to Example Store", fields["Body"][0])
-        self.assertIn("Risk 0.91. Unusual transfer.", fields["Body"][0])
-        self.assertIn("Reply 1 to BLOCK or 2 if it was YOU.", fields["Body"][0])
+        self.assertEqual(fields["ContentSid"], ["HX123456789"])
+        variables = json.loads(fields["ContentVariables"][0])
+        self.assertIn(
+            "SilverShield alert #42: debit 125 to Example Store",
+            variables["1"],
+        )
+        self.assertEqual(
+            variables["2"], "Reply 1 to block, 2 if it was you"
+        )
+        self.assertNotIn("Body", fields)
         self.assertEqual(urlopen.call_args.kwargs["timeout"], 10)
 
     def test_twilio_error_message_becomes_runtime_error(self):
@@ -141,7 +153,9 @@ class TwilioWhatsAppTests(unittest.TestCase):
             {},
             io.BytesIO(b'{"message":"Invalid To number"}'),
         )
-        notifier = TwilioWhatsAppNotifier("AC123456789", self.auth_token)
+        notifier = TwilioWhatsAppNotifier(
+            "AC123456789", self.auth_token, content_sid="HX123456789"
+        )
 
         with patch("app.alerts.urlopen", side_effect=error):
             with self.assertRaisesRegex(RuntimeError, "Invalid To number"):
@@ -152,18 +166,117 @@ class TwilioWhatsAppTests(unittest.TestCase):
                     {"whatsapp_number": "919876543210"},
                 )
 
+    def test_sandbox_without_content_sid_waits_without_rest_send(self):
+        notifier = TwilioWhatsAppNotifier("AC123456789", self.auth_token)
+        with patch("app.alerts.urlopen") as urlopen:
+            with self.assertRaises(AwaitingReplyError):
+                notifier.send_alert(
+                    1,
+                    {"direction": "debit", "amount": 1, "receiver": "Shop"},
+                    Detection(0.5, "Risk", True),
+                    {"whatsapp_number": "919876543210"},
+                )
+            notifier.send_confirmation("919876543210", 1, "blocked")
+        urlopen.assert_not_called()
+
+    def test_alert_dispatcher_records_sandbox_waiting_without_delivery_error(self):
+        alert_id = self._create_alert()
+        with closing(sqlite3.connect(self.database_path)) as database:
+            transaction_id = database.execute(
+                "SELECT transaction_id FROM alerts WHERE id = ?", (alert_id,)
+            ).fetchone()[0]
+            transaction = {
+                "direction": "debit",
+                "amount": 50,
+                "receiver": "Shop",
+            }
+            dispatcher = AlertDispatcher(
+                str(self.database_path),
+                notifier=TwilioWhatsAppNotifier("AC123456789", self.auth_token),
+            )
+            with (
+                patch("app.alerts.Timer") as timer,
+                patch("app.alerts.urlopen") as urlopen,
+            ):
+                timer.return_value.start.return_value = None
+                dispatched_id = dispatcher.dispatch(
+                    database,
+                    transaction_id,
+                    transaction,
+                    Detection(0.9, "Unusual activity", True),
+                )
+
+        self.assertNotEqual(dispatched_id, alert_id)
+        urlopen.assert_not_called()
+        with closing(sqlite3.connect(self.database_path)) as database:
+            status, note, error = database.execute(
+                """
+                SELECT status, delivery_note, delivery_error
+                FROM alerts WHERE id = ?
+                """,
+                (dispatched_id,),
+            ).fetchone()
+        self.assertEqual(status, "awaiting_reply")
+        self.assertEqual(note, SANDBOX_AWAITING_REPLY_NOTE)
+        self.assertIsNone(error)
+
+    def test_existing_alert_table_migrates_to_accept_awaiting_reply(self):
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.execute("PRAGMA foreign_keys = OFF")
+            database.execute("DROP TABLE alerts")
+            database.execute(
+                """
+                CREATE TABLE alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    transaction_id INTEGER NOT NULL REFERENCES transactions(id),
+                    created_at TEXT NOT NULL,
+                    delivery_error TEXT,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN (
+                            'pending', 'confirmed', 'blocked', 'escalated'
+                        ))
+                )
+                """
+            )
+            database.commit()
+
+        create_app({"TESTING": True, "DATABASE": str(self.database_path)})
+
+        with closing(sqlite3.connect(self.database_path)) as database:
+            user = database.execute(
+                """
+                INSERT INTO users (email, password_hash, created_at)
+                VALUES ('migration@example.com', 'unused-test-hash', '2026-01-01')
+                """
+            )
+            transaction = database.execute(
+                """
+                INSERT INTO transactions (
+                    user_id, timestamp, amount, direction, receiver, account_last4
+                ) VALUES (?, '2026-01-01', 50, 'debit', 'Shop', '1234')
+                """,
+                (user.lastrowid,),
+            )
+            alert = database.execute(
+                """
+                INSERT INTO alerts (transaction_id, created_at, status, delivery_note)
+                VALUES (?, '2026-01-01', 'awaiting_reply', ?)
+                """,
+                (transaction.lastrowid, SANDBOX_AWAITING_REPLY_NOTE),
+            )
+            database.commit()
+        self.assertIsNotNone(alert.lastrowid)
+
     def test_webhook_accepts_signature_and_rejects_bad_or_missing_signature(self):
         self._create_alert()
-        with patch("app.routes.create_whatsapp_notifier") as notifier_factory:
-            valid = self._post_signed_reply("919876543210", "BLOCK")
-        notifier_factory.return_value.send_confirmation.assert_called_once_with(
-            "919876543210",
-            1,
-            "blocked",
-        )
+        valid = self._post_signed_reply("919876543210", " 1 ")
         self.assertEqual(valid.status_code, 200)
         self.assertEqual(valid.mimetype, "text/xml")
-        self.assertEqual(valid.get_data(as_text=True), "<Response></Response>")
+        self.assertEqual(
+            valid.get_data(as_text=True),
+            "<Response><Message>Alert #1 blocked. "
+            "SilverShield will keep watching.</Message></Response>",
+        )
 
         fields = {"From": "whatsapp:+919876543210", "Body": "1"}
         invalid = self.client.post(
@@ -183,29 +296,32 @@ class TwilioWhatsAppTests(unittest.TestCase):
         )
         self.assertEqual(unauthenticated.status_code, 403)
 
-    def test_text_replies_update_latest_open_alert_and_send_confirmation(self):
+    def test_numeric_replies_update_oldest_open_alert_with_twiML_confirmation(self):
         replies = (
-            ("1", "blocked"),
-            ("BLOCK", "blocked"),
-            ("2", "confirmed"),
-            ("It's me", "confirmed"),
+            (
+                "1",
+                "blocked",
+                "Alert #{alert_id} blocked. SilverShield will keep watching.",
+            ),
+            ("2", "confirmed", "Alert #{alert_id} marked as you. Thanks."),
         )
-        with patch("app.routes.create_whatsapp_notifier") as notifier_factory:
-            for index, (reply, expected_status) in enumerate(replies):
-                number = f"91987654321{index}"
-                alert_id = self._create_alert(number)
-                response = self._post_signed_reply(number, reply)
-                self.assertEqual(response.status_code, 200)
-                with closing(sqlite3.connect(self.database_path)) as database:
-                    actual_status = database.execute(
-                        "SELECT status FROM alerts WHERE id = ?", (alert_id,)
-                    ).fetchone()[0]
-                self.assertEqual(actual_status, expected_status)
-                notifier_factory.return_value.send_confirmation.assert_called_with(
-                    number, alert_id, expected_status
-                )
+        for index, (reply, expected_status, expected_text) in enumerate(replies):
+            number = f"91987654321{index}"
+            alert_id = self._create_alert(number)
+            response = self._post_signed_reply(number, reply)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                response.get_data(as_text=True),
+                f"<Response><Message>{expected_text.format(alert_id=alert_id)}"
+                "</Message></Response>",
+            )
+            with closing(sqlite3.connect(self.database_path)) as database:
+                actual_status = database.execute(
+                    "SELECT status FROM alerts WHERE id = ?", (alert_id,)
+                ).fetchone()[0]
+            self.assertEqual(actual_status, expected_status)
 
-    def test_reply_updates_the_newest_open_alert_for_the_contact_user(self):
+    def test_reply_updates_the_oldest_open_alert_for_the_contact_user(self):
         older_alert_id = self._create_alert()
         with closing(sqlite3.connect(self.database_path)) as database:
             user_id = database.execute(
@@ -230,8 +346,7 @@ class TwilioWhatsAppTests(unittest.TestCase):
             newest_alert_id = int(newest_alert.lastrowid)
             database.commit()
 
-        with patch("app.routes.create_whatsapp_notifier"):
-            response = self._post_signed_reply("919876543210", "1")
+        response = self._post_signed_reply("919876543210", "1")
 
         self.assertEqual(response.status_code, 200)
         with closing(sqlite3.connect(self.database_path)) as database:
@@ -240,25 +355,53 @@ class TwilioWhatsAppTests(unittest.TestCase):
             ).fetchall()
         self.assertEqual(
             statuses,
-            [(older_alert_id, "pending"), (newest_alert_id, "blocked")],
+            [(older_alert_id, "blocked"), (newest_alert_id, "escalated")],
         )
 
     def test_gibberish_and_unknown_sender_return_twiml_without_changing_alerts(self):
         alert_id = self._create_alert()
-        with patch("app.routes.create_whatsapp_notifier") as notifier_factory:
-            gibberish = self._post_signed_reply("919876543210", "perhaps")
-            unknown = self._post_signed_reply("919000000000", "1")
+        gibberish = self._post_signed_reply("919876543210", "hi")
+        unknown = self._post_signed_reply("919000000000", "1")
 
+        self.assertEqual(gibberish.status_code, 200)
+        self.assertIn(b"Latest alert: 50.00 to Shop.", gibberish.data)
+        self.assertIn(b"Reply 1 to BLOCK or 2 if it was YOU.", gibberish.data)
+        self.assertEqual(
+            unknown.get_data(as_text=True),
+            "<Response><Message>This number is not linked to a SilverShield account.</Message></Response>",
+        )
         for response in (gibberish, unknown):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.mimetype, "text/xml")
-            self.assertEqual(response.get_data(as_text=True), "<Response></Response>")
-        notifier_factory.assert_not_called()
         with closing(sqlite3.connect(self.database_path)) as database:
             status = database.execute(
                 "SELECT status FROM alerts WHERE id = ?", (alert_id,)
             ).fetchone()[0]
         self.assertEqual(status, "pending")
+
+    def test_status_reply_escapes_alert_content_in_twiML(self):
+        alert_id = self._create_alert()
+        with closing(sqlite3.connect(self.database_path)) as database:
+            transaction_id = database.execute(
+                "SELECT transaction_id FROM alerts WHERE id = ?", (alert_id,)
+            ).fetchone()[0]
+            database.execute(
+                """
+                UPDATE transactions
+                SET receiver = ?, risk_reason = ?
+                WHERE id = ?
+                """,
+                ("Shop & <Mall>", "Possible <transfer> & review", transaction_id),
+            )
+            database.commit()
+
+        response = self._post_signed_reply("919876543210", "status")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "text/xml")
+        self.assertIn(b"Shop &amp; &lt;Mall&gt;", response.data)
+        self.assertIn(b"Possible &lt;transfer&gt; &amp; review", response.data)
+        self.assertNotIn(b"Shop & <Mall>", response.data)
 
     def test_route_is_csrf_exempt(self):
         self._create_alert()
@@ -302,11 +445,7 @@ class TwilioWhatsAppTests(unittest.TestCase):
 
         with self.client.session_transaction() as user_session:
             user_session["user_id"] = int(user.lastrowid)
-        response_context = MagicMock()
-        response_context.__enter__.return_value.read.return_value = (
-            b'{"sid":"SM123"}'
-        )
-        with patch("app.alerts.urlopen", return_value=response_context) as urlopen:
+        with patch("app.alerts.urlopen") as urlopen:
             response = csrf_post(
                 self.client,
                 "/whatsapp/test",
@@ -314,9 +453,26 @@ class TwilioWhatsAppTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Twilio accepted the test message", response.data)
-        request = urlopen.call_args.args[0]
-        self.assertIn("api.twilio.com", request.full_url)
+        self.assertIn(
+            b"Waiting for family to message +1 415 523 8886 (send 'status')",
+            response.data,
+        )
+        self.assertNotIn(b"delivery failed", response.data)
+        urlopen.assert_not_called()
+        with closing(sqlite3.connect(self.database_path)) as database:
+            status, note = database.execute(
+                """
+                SELECT alerts.status, alerts.delivery_note
+                FROM alerts JOIN transactions
+                  ON transactions.id = alerts.transaction_id
+                WHERE transactions.scenario = 'whatsapp_test'
+                """
+            ).fetchone()
+        self.assertEqual(status, "awaiting_reply")
+        self.assertEqual(
+            note,
+            "Sandbox: family can message the sandbox number to see this alert",
+        )
 
     def test_new_twilio_settings_are_cleaned_from_environment(self):
         environment = {
@@ -324,6 +480,7 @@ class TwilioWhatsAppTests(unittest.TestCase):
             "TWILIO_ACCOUNT_SID": "\u2066AC123\u2069",
             "TWILIO_AUTH_TOKEN": "\u2066clean-token\n",
             "TWILIO_WHATSAPP_FROM": "\u2066whatsapp:+14155238886\u2069",
+            "TWILIO_CONTENT_SID": "\u2066HX123\u2069",
             "TWILIO_WEBHOOK_URL": "\u2066https://example.test/hook\u2069",
         }
         with patch.dict("os.environ", environment):
@@ -340,6 +497,7 @@ class TwilioWhatsAppTests(unittest.TestCase):
         self.assertEqual(
             app.config["TWILIO_WHATSAPP_FROM"], "whatsapp:+14155238886"
         )
+        self.assertEqual(app.config["TWILIO_CONTENT_SID"], "HX123")
         self.assertEqual(
             app.config["TWILIO_WEBHOOK_URL"], "https://example.test/hook"
         )

@@ -65,8 +65,13 @@ CREATE TABLE IF NOT EXISTS alerts (
     transaction_id INTEGER NOT NULL REFERENCES transactions(id),
     created_at TEXT NOT NULL,
     delivery_error TEXT,
+    delivery_note TEXT,
     status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'confirmed', 'blocked', 'escalated'))
+        CHECK (
+            status IN (
+                'pending', 'confirmed', 'blocked', 'escalated', 'awaiting_reply'
+            )
+        )
 );
 
 CREATE TABLE IF NOT EXISTS contacts (

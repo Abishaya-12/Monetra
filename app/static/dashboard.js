@@ -93,6 +93,18 @@
         deliveryError.textContent = `delivery failed: ${alert.delivery_error}`;
         copy.append(deliveryError);
       }
+      if (alert.delivery_note) {
+        const deliveryNote = document.createElement("span");
+        deliveryNote.className = "delivery-note";
+        deliveryNote.textContent = alert.delivery_note;
+        copy.append(deliveryNote);
+      }
+      if (alert.status === "awaiting_reply") {
+        const waiting = document.createElement("span");
+        waiting.className = "sandbox-waiting";
+        waiting.textContent = "Waiting for family to message +1 415 523 8886 (send 'status')";
+        copy.append(waiting);
+      }
       const badge = document.createElement("span");
       badge.className = `status-badge status-${alert.status}`;
       badge.textContent = titleCase(alert.status);

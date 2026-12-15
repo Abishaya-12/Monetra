@@ -145,7 +145,8 @@ def dashboard_snapshot(database: sqlite3.Connection, user_id: int) -> dict[str, 
         dict(row)
         for row in database.execute(
             """
-            SELECT a.id, a.created_at, a.status, a.delivery_error, t.timestamp,
+            SELECT a.id, a.created_at, a.status, a.delivery_error,
+                   a.delivery_note, t.timestamp,
                    t.amount, t.direction, t.receiver, t.risk_score, t.risk_reason
             FROM alerts a JOIN transactions t ON t.id = a.transaction_id
             WHERE t.user_id = ?

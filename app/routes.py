@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from http.client import HTTPException
 from typing import Callable
+from xml.sax.saxutils import escape as xml_escape
 
 from flask import (
     Blueprint,
@@ -28,7 +29,12 @@ from flask import (
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from .alerts import create_whatsapp_notifier, update_alert_status
+from .alerts import (
+    AwaitingReplyError,
+    SANDBOX_AWAITING_REPLY_NOTE,
+    create_whatsapp_notifier,
+    update_alert_status,
+)
 from .db import get_db
 from .detector import Detection
 from .email_sender import BrevoEmailSender, ConsoleEmailSender, SmtpEmailSender
@@ -912,6 +918,18 @@ def whatsapp_test():
                     Detection(0.0, reason, False),
                     contact,
                 )
+            except AwaitingReplyError:
+                database.execute(
+                    """
+                    UPDATE alerts
+                    SET status = 'awaiting_reply', delivery_note = ?,
+                        delivery_error = NULL
+                    WHERE id = ?
+                    """,
+                    (SANDBOX_AWAITING_REPLY_NOTE, alert_id),
+                )
+                database.commit()
+                success = f"Test alert #{alert_id} is waiting for a family reply."
             except (
                 RuntimeError,
                 ValueError,
@@ -947,7 +965,8 @@ def whatsapp_test():
         dict(row)
         for row in database.execute(
             """
-            SELECT alerts.id, alerts.status, alerts.created_at, alerts.delivery_error
+            SELECT alerts.id, alerts.status, alerts.created_at,
+                   alerts.delivery_error, alerts.delivery_note
             FROM alerts
             JOIN transactions ON transactions.id = alerts.transaction_id
             WHERE transactions.user_id = ?
@@ -964,6 +983,14 @@ def whatsapp_test():
         error=error,
         success=success,
         recent_tests=recent_tests,
+        whatsapp_provider=str(
+            current_app.config.get("WHATSAPP_PROVIDER", "meta")
+        ).lower(),
+        sandbox_waiting=(
+            str(current_app.config.get("WHATSAPP_PROVIDER", "meta")).lower()
+            == "twilio"
+            and not current_app.config.get("TWILIO_CONTENT_SID")
+        ),
     ), status_code
 
 
@@ -1286,7 +1313,7 @@ def whatsapp_webhook():
 
 @bp.post("/twilio/whatsapp/webhook")
 def twilio_whatsapp_webhook():
-    """Verify Twilio's signature, apply text replies, and return empty TwiML."""
+    """Verify Twilio's signature and synchronously reply with TwiML."""
     auth_token = str(current_app.config.get("TWILIO_AUTH_TOKEN") or "").strip()
     supplied_signature = request.headers.get("X-Twilio-Signature", "")
     if not auth_token or not supplied_signature:
@@ -1313,19 +1340,15 @@ def twilio_whatsapp_webhook():
         sender = sender[len("whatsapp:"):]
     sender = sender.lstrip("+")
     body = request.form.get("Body", "").strip().casefold()
-    status_by_reply = {
-        "1": "blocked",
-        "block": "blocked",
-        "blocked": "blocked",
-        "2": "confirmed",
-        "me": "confirmed",
-        "yes": "confirmed",
-        "it's me": "confirmed",
-        "its me": "confirmed",
-        "confirm": "confirmed",
-    }
-    new_status = status_by_reply.get(body)
 
+    def reply(message: str) -> Response:
+        return Response(
+            f"<Response><Message>{xml_escape(message)}</Message></Response>",
+            status=200,
+            content_type="text/xml",
+        )
+
+    contact = None
     if re.fullmatch(r"[0-9]{8,15}", sender):
         database = get_db()
         contact = database.execute(
@@ -1338,54 +1361,73 @@ def twilio_whatsapp_webhook():
             """,
             (sender,),
         ).fetchone()
-        if contact is not None:
-            inbound_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            database.execute(
-                "UPDATE contacts SET last_inbound_at = ? WHERE id = ?",
-                (inbound_at, contact["id"]),
-            )
-            database.commit()
 
-        if new_status and contact is not None and contact["user_id"] is not None:
-            alert = database.execute(
-                """
-                SELECT a.id
-                FROM transactions t
-                JOIN alerts a ON a.transaction_id = t.id
-                WHERE t.user_id = ?
-                  AND a.status IN ('pending', 'escalated')
-                ORDER BY a.created_at DESC, a.id DESC
-                LIMIT 1
-                """,
-                (contact["user_id"],),
-            ).fetchone()
-            if alert is not None:
-                alert_id = int(alert["id"])
-                try:
-                    updated = update_alert_status(
-                        database, f"alert:{alert_id}:{new_status}"
+    if contact is None or contact["user_id"] is None:
+        return reply("This number is not linked to a SilverShield account.")
+
+    database = get_db()
+    inbound_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    database.execute(
+        "UPDATE contacts SET last_inbound_at = ? WHERE id = ?",
+        (inbound_at, contact["id"]),
+    )
+    database.commit()
+
+    if body in {"1", "2"}:
+        new_status = "blocked" if body == "1" else "confirmed"
+        alert = database.execute(
+            """
+            SELECT a.id
+            FROM transactions t
+            JOIN alerts a ON a.transaction_id = t.id
+            WHERE t.user_id = ?
+              AND a.status IN ('pending', 'escalated', 'awaiting_reply')
+            ORDER BY a.created_at ASC, a.id ASC
+            LIMIT 1
+            """,
+            (contact["user_id"],),
+        ).fetchone()
+        if alert is not None:
+            alert_id = int(alert["id"])
+            try:
+                updated = update_alert_status(
+                    database, f"alert:{alert_id}:{new_status}"
+                )
+            except ValueError:
+                updated = False
+            if updated:
+                if new_status == "blocked":
+                    return reply(
+                        f"Alert #{alert_id} blocked. "
+                        "SilverShield will keep watching."
                     )
-                except ValueError:
-                    updated = False
-                if updated:
-                    try:
-                        notifier = create_whatsapp_notifier(current_app.config)
-                        if notifier is not None:
-                            notifier.send_confirmation(sender, alert_id, new_status)
-                    except (
-                        RuntimeError,
-                        ValueError,
-                        UnicodeError,
-                        HTTPException,
-                        OSError,
-                    ) as error:
-                        current_app.logger.error(
-                            "Twilio WhatsApp confirmation delivery failed: %s",
-                            error,
-                        )
+                return reply(f"Alert #{alert_id} marked as you. Thanks.")
+        return reply("No suspicious activity. SilverShield is watching.")
 
-    return Response(
-        "<Response></Response>",
-        status=200,
-        content_type="text/xml",
+    latest_alert = database.execute(
+        """
+        SELECT t.amount, t.receiver, t.risk_score, t.risk_reason
+        FROM transactions t
+        JOIN alerts a ON a.transaction_id = t.id
+        WHERE t.user_id = ?
+          AND a.status IN ('pending', 'escalated', 'awaiting_reply')
+        ORDER BY a.created_at DESC, a.id DESC
+        LIMIT 1
+        """,
+        (contact["user_id"],),
+    ).fetchone()
+    if latest_alert is None:
+        return reply("No suspicious activity. SilverShield is watching.")
+
+    risk_score = float(latest_alert["risk_score"])
+    risk_level = (
+        "High" if risk_score >= 0.8 else "Elevated" if risk_score >= 0.5 else "Low"
+    )
+    amount = float(latest_alert["amount"])
+    receiver = str(latest_alert["receiver"])
+    reason = str(latest_alert["risk_reason"] or "Unusual activity detected")
+    return reply(
+        f"Latest alert: {amount:.2f} to {receiver}. "
+        f"Risk level: {risk_level} ({risk_score:.2f}). {reason}. "
+        "Reply 1 to BLOCK or 2 if it was YOU."
     )

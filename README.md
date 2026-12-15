@@ -116,6 +116,23 @@ To test delivery, open **WhatsApp test** from the dashboard and send the preview
 
 Configure the Meta webhook callback URL as `https://<public-host>/whatsapp/webhook`, using `WHATSAPP_VERIFY_TOKEN` for verification, and subscribe to the `messages` field. For local testing, run the app with `python run.py`, start a tunnel with `ngrok http 5002`, and use the HTTPS forwarding URL from ngrok plus `/whatsapp/webhook` in the Meta webhook settings. Keep the Meta app secret and access token private; webhook POST requests are verified with `X-Hub-Signature-256`.
 
+### WhatsApp alerts (Twilio sandbox)
+
+Set `WHATSAPP_PROVIDER=twilio` and provide `TWILIO_ACCOUNT_SID`,
+`TWILIO_AUTH_TOKEN`, and optionally `TWILIO_WHATSAPP_FROM` (defaults to
+`whatsapp:+14155238886`). Configure the Twilio sandbox's incoming-message
+webhook as `https://<public-host>/twilio/whatsapp/webhook`; set
+`TWILIO_WEBHOOK_URL` only when the public URL Twilio signs differs from the
+request URL. The webhook replies synchronously with TwiML: send `1` to block,
+`2` to confirm, or `status` for the latest alert summary. These are text replies,
+not buttons.
+
+Twilio's sandbox does not accept free-form REST messages. To send outbound
+alerts, optionally set `TWILIO_CONTENT_SID` to a Twilio Content template SID.
+Without it, the alert is recorded as awaiting a family reply and the app does
+not make a REST send. The existing Twilio account SID and auth token are shared
+with voice escalation.
+
 ### Voice calls with Twilio
 
 Voice escalation defaults to `VOICE_PROVIDER=log`, which logs the message instead of placing a call. To enable Twilio, set `VOICE_PROVIDER=twilio` and provide `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and `TWILIO_TO_NUMBER`. The call uses a short spoken message; the configured `TWILIO_TO_NUMBER` is the call recipient.

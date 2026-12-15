@@ -94,6 +94,12 @@
                   {% if alert.delivery_error %}
                     <span class="delivery-error">delivery failed: {{ alert.delivery_error }}</span>
                   {% endif %}
+                  {% if alert.delivery_note %}
+                    <span class="delivery-note">{{ alert.delivery_note }}</span>
+                  {% endif %}
+                  {% if alert.status == "awaiting_reply" %}
+                    <span class="sandbox-waiting">Waiting for family to message +1 415 523 8886 (send 'status')</span>
+                  {% endif %}
                 </div>
                 <span class="status-badge status-{{ alert.status }}">{{ alert.status|title }}</span>
               </li>

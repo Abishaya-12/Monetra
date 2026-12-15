@@ -68,7 +68,9 @@ def init_db(app: Flask) -> None:
         )
         _ensure_column(database, "transactions", "demo_run_id", "INTEGER")
         _ensure_column(database, "alerts", "delivery_error", "TEXT")
+        _ensure_column(database, "alerts", "delivery_note", "TEXT")
         _ensure_column(database, "contacts", "last_inbound_at", "TEXT")
+        _migrate_alert_status(database)
         database.commit()
 
     app.teardown_appcontext(close_db)
@@ -150,6 +152,51 @@ def _migrate_contacts(database: sqlite3.Connection) -> None:
         )
         database.execute("DROP TABLE contacts")
         database.execute("ALTER TABLE contacts_new RENAME TO contacts")
+        database.commit()
+    except sqlite3.Error:
+        database.rollback()
+        raise
+
+
+def _migrate_alert_status(database: sqlite3.Connection) -> None:
+    """Rebuild alerts so existing databases accept the Twilio waiting state."""
+    row = database.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'alerts'"
+    ).fetchone()
+    if row is None or "'awaiting_reply'" in str(row[0]).lower():
+        return
+
+    database.execute("BEGIN IMMEDIATE")
+    try:
+        database.execute(
+            """
+            CREATE TABLE alerts_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transaction_id INTEGER NOT NULL REFERENCES transactions(id),
+                created_at TEXT NOT NULL,
+                delivery_error TEXT,
+                delivery_note TEXT,
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN (
+                        'pending', 'confirmed', 'blocked', 'escalated',
+                        'awaiting_reply'
+                    ))
+            )
+            """
+        )
+        database.execute(
+            """
+            INSERT INTO alerts_new (
+                id, transaction_id, created_at, delivery_error,
+                delivery_note, status
+            )
+            SELECT id, transaction_id, created_at, delivery_error,
+                   delivery_note, status
+            FROM alerts
+            """
+        )
+        database.execute("DROP TABLE alerts")
+        database.execute("ALTER TABLE alerts_new RENAME TO alerts")
         database.commit()
     except sqlite3.Error:
         database.rollback()

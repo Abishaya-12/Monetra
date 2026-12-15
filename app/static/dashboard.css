@@ -391,6 +391,17 @@ button:disabled {
   font-weight: 700;
 }
 
+.alert-copy .delivery-note,
+.alert-copy .sandbox-waiting {
+  color: #647782;
+  font-weight: 650;
+}
+
+.status-awaiting_reply {
+  color: #126b68;
+  background: #e4f3f1;
+}
+
 .status-badge {
   display: inline-flex;
   align-items: center;

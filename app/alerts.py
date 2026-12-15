@@ -23,6 +23,13 @@ from .detector import Detection
 
 logger = logging.getLogger(__name__)
 _CALLBACK_RE = re.compile(r"alert:(\d+):(blocked|confirmed)\Z")
+SANDBOX_AWAITING_REPLY_NOTE = (
+    "Sandbox: family can message the sandbox number to see this alert"
+)
+
+
+class AwaitingReplyError(RuntimeError):
+    """Signal that the Twilio sandbox is waiting for an inbound family message."""
 
 
 class Notifier(ABC):
@@ -334,6 +341,7 @@ class TwilioWhatsAppNotifier(Notifier):
         account_sid: str,
         auth_token: str,
         from_number: str = "whatsapp:+14155238886",
+        content_sid: str = "",
         timeout_seconds: float = 10,
     ) -> None:
         if not account_sid.strip() or not auth_token.strip() or not from_number.strip():
@@ -343,6 +351,7 @@ class TwilioWhatsAppNotifier(Notifier):
         self.account_sid = _clean_setting(account_sid)
         self.auth_token = _clean_setting(auth_token)
         self.from_number = _clean_setting(from_number)
+        self.content_sid = _clean_setting(content_sid)
         self.timeout_seconds = timeout_seconds
 
     def send_alert(
@@ -355,37 +364,33 @@ class TwilioWhatsAppNotifier(Notifier):
         digits = str(contact.get("whatsapp_number", "")) if contact else ""
         if not re.fullmatch(r"[0-9]{8,15}", digits):
             raise RuntimeError("A valid WhatsApp contact number is required")
-        body = (
-            f"Monetra alert #{alert_id}: a "
-            f"{_template_text(transaction['direction'], 24)} of "
+        if not self.content_sid:
+            raise AwaitingReplyError(SANDBOX_AWAITING_REPLY_NOTE)
+        summary = (
+            f"SilverShield alert #{alert_id}: "
+            f"{_template_text(transaction['direction'], 24)} "
             f"{_template_text(transaction['amount'], 24)} to "
-            f"{_template_text(transaction['receiver'], 80)} looks unusual. "
+            f"{_template_text(transaction['receiver'], 80)}. "
             f"Risk {detection.risk_score:.2f}. "
-            f"{_template_text(detection.reason, 180)}. "
-            "Reply 1 to BLOCK or 2 if it was YOU."
+            f"{_template_text(detection.reason, 120)}."
         )
         self._post_message(
             {
                 "From": self.from_number,
                 "To": f"whatsapp:+{digits}",
-                "Body": body,
+                "ContentSid": self.content_sid,
+                "ContentVariables": json.dumps(
+                    {
+                        "1": _template_text(summary, 300),
+                        "2": "Reply 1 to block, 2 if it was you",
+                    }
+                ),
             }
         )
 
     def send_confirmation(self, number: str, alert_id: int, status: str) -> None:
-        """Confirm the alert status to the responding WhatsApp contact."""
-        digits = str(number).removeprefix("+")
-        if not re.fullmatch(r"[0-9]{8,15}", digits):
-            raise RuntimeError("A valid WhatsApp contact number is required")
-        if status not in {"blocked", "confirmed"}:
-            raise ValueError("WhatsApp confirmation status must be blocked or confirmed")
-        self._post_message(
-            {
-                "From": self.from_number,
-                "To": f"whatsapp:+{digits}",
-                "Body": f"Alert #{alert_id} marked as {status}.",
-            }
-        )
+        """TwiML has already replied synchronously to the inbound message."""
+        return None
 
     def _post_message(self, fields: Mapping[str, str]) -> None:
         data = urlencode(fields).encode("utf-8")
@@ -541,7 +546,7 @@ def update_alert_status(database: sqlite3.Connection, callback_data: str) -> boo
     cursor = database.execute(
         """
         UPDATE alerts SET status = ?
-        WHERE id = ? AND status IN ('pending', 'escalated')
+        WHERE id = ? AND status IN ('pending', 'escalated', 'awaiting_reply')
         """,
         (status, alert_id),
     )
@@ -578,9 +583,15 @@ def create_whatsapp_notifier(
         from_number = _clean_setting(
             config.get("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886")
         )
+        content_sid = _clean_setting(config.get("TWILIO_CONTENT_SID"))
         if not account_sid or not auth_token or not from_number:
             return None
-        return TwilioWhatsAppNotifier(account_sid, auth_token, from_number)
+        return TwilioWhatsAppNotifier(
+            account_sid,
+            auth_token,
+            from_number,
+            content_sid=content_sid,
+        )
     raise ValueError("WHATSAPP_PROVIDER must be 'meta' or 'twilio'")
 
 
@@ -701,6 +712,18 @@ class AlertDispatcher:
     ) -> None:
         try:
             self.notifier.send_alert(alert_id, transaction, detection, contact)
+        except AwaitingReplyError as waiting:
+            with closing(sqlite3.connect(self.database_path)) as database:
+                database.execute(
+                    """
+                    UPDATE alerts
+                    SET status = 'awaiting_reply', delivery_note = ?,
+                        delivery_error = NULL
+                    WHERE id = ?
+                    """,
+                    (str(waiting), alert_id),
+                )
+                database.commit()
         except RuntimeError as error:
             logger.exception("Alert delivery failed; using console fallback")
             with closing(sqlite3.connect(self.database_path)) as database:
@@ -713,7 +736,11 @@ class AlertDispatcher:
         else:
             with closing(sqlite3.connect(self.database_path)) as database:
                 database.execute(
-                    "UPDATE alerts SET delivery_error = NULL WHERE id = ?",
+                    """
+                    UPDATE alerts
+                    SET delivery_error = NULL, delivery_note = NULL
+                    WHERE id = ?
+                    """,
                     (alert_id,),
                 )
                 database.commit()
