@@ -29,7 +29,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from .alerts import WhatsAppNotifier, update_alert_status
 from .db import get_db
 from .detector import Detection
-from .email_sender import ConsoleEmailSender
+from .email_sender import ConsoleEmailSender, SmtpEmailSender
 from .replay import dashboard_snapshot
 
 bp = Blueprint("main", __name__)
@@ -85,11 +85,11 @@ def inject_csrf_token() -> dict[str, str]:
 
 
 @bp.app_context_processor
-def inject_email_delivery_mode() -> dict[str, bool]:
-    """Tell templates when verification links are printed instead of emailed."""
+def inject_email_delivery_status() -> dict[str, bool]:
+    """Expose whether account verification emails use a configured SMTP sender."""
     return {
-        "console_email_mode": isinstance(
-            current_app.extensions.get("email_sender"), ConsoleEmailSender
+        "email_delivery_configured": isinstance(
+            current_app.extensions.get("email_sender"), SmtpEmailSender
         )
     }
 
@@ -325,19 +325,22 @@ def signup():
                 session["user_id"] = user_id
                 try:
                     _issue_verification_email(user_id, email)
-                except RuntimeError:
+                except RuntimeError as delivery_error:
                     current_app.logger.error(
-                        "Could not deliver verification email for user %s",
+                        "Could not deliver SilverShield verification email for "
+                        "user %s: %s",
                         user_id,
+                        delivery_error,
                     )
                     return render_template(
                         "verify.html",
                         email=email,
-                        error=(
-                            "We could not send the verification email. "
-                            "Please try again later."
+                        error=str(delivery_error),
+                        allow_resend=True,
+                        cooldown_remaining=_verification_cooldown_remaining(
+                            user_id
                         ),
-                        allow_resend=False,
+                        debug_verification_url=None,
                     ), 503
                 return redirect(url_for("main.verify_email"))
 
@@ -406,6 +409,12 @@ def verify_email():
         email=g.user["email"],
         error=None,
         allow_resend=True,
+        cooldown_remaining=_verification_cooldown_remaining(int(g.user["id"])),
+        debug_verification_url=(
+            session.get("debug_verification_url")
+            if current_app.debug
+            else None
+        ),
     )
 
 
@@ -483,15 +492,19 @@ def resend_verification():
     email = str(g.user["email"])
     try:
         cooldown = _issue_verification_email(user_id, email)
-    except RuntimeError:
+    except RuntimeError as delivery_error:
         current_app.logger.error(
-            "Could not resend verification email for user %s", user_id
+            "Could not resend SilverShield verification email for user %s: %s",
+            user_id,
+            delivery_error,
         )
         return render_template(
             "verify.html",
             email=email,
-            error="We could not send the verification email. Please try again later.",
+            error=str(delivery_error),
             allow_resend=True,
+            cooldown_remaining=_verification_cooldown_remaining(user_id),
+            debug_verification_url=None,
         ), 503
     if cooldown:
         return render_template(
@@ -501,6 +514,8 @@ def resend_verification():
                 "Please wait before requesting another verification email."
             ),
             allow_resend=True,
+            cooldown_remaining=cooldown,
+            debug_verification_url=None,
         ), 429
     return redirect(url_for("main.verify_email"))
 
@@ -929,19 +944,10 @@ def _issue_verification_email(user_id: int, email: str) -> int | None:
     now = datetime.now(timezone.utc)
     now_text = now.isoformat(timespec="microseconds")
     database.execute("BEGIN IMMEDIATE")
-    last_token = database.execute(
-        """
-        SELECT created_at FROM email_verification_tokens
-        WHERE user_id = ? ORDER BY id DESC LIMIT 1
-        """,
-        (user_id,),
-    ).fetchone()
-    if last_token is not None:
-        elapsed = (now - _parse_utc_timestamp(last_token["created_at"])).total_seconds()
-        remaining = 60 - elapsed
-        if remaining > 0:
-            database.rollback()
-            return math.ceil(remaining)
+    remaining = _verification_cooldown_remaining(user_id)
+    if remaining:
+        database.rollback()
+        return remaining
 
     database.execute(
         """
@@ -970,10 +976,29 @@ def _issue_verification_email(user_id: int, email: str) -> int | None:
     verification_url = url_for(
         "main.verify_email_token", token=token, _external=True
     )
-    current_app.extensions["email_sender"].send_verification(
-        email, verification_url
-    )
+    email_sender = current_app.extensions["email_sender"]
+    email_sender.send_verification(email, verification_url)
+    if current_app.debug and isinstance(email_sender, ConsoleEmailSender):
+        session["debug_verification_url"] = verification_url
     return None
+
+
+def _verification_cooldown_remaining(user_id: int) -> int:
+    """Return seconds until another verification email may be requested."""
+    last_token = get_db().execute(
+        """
+        SELECT created_at FROM email_verification_tokens
+        WHERE user_id = ? ORDER BY id DESC LIMIT 1
+        """,
+        (user_id,),
+    ).fetchone()
+    if last_token is None:
+        return 0
+    elapsed = (
+        datetime.now(timezone.utc)
+        - _parse_utc_timestamp(last_token["created_at"])
+    ).total_seconds()
+    return max(0, math.ceil(60 - elapsed))
 
 
 def _parse_utc_timestamp(value: str) -> datetime:

@@ -29,23 +29,39 @@
         {% else %}
           <p class="eyebrow">ACCOUNT VERIFICATION</p>
           <h1>Check your inbox</h1>
-          {% if console_email_mode %}
+          {% if email_delivery_configured %}
             <p class="onboarding-lead">
-              Local demo mode does not send email. Check the terminal running
-              Monetra for the verification link for <strong>{{ email }}</strong>.
-              The link expires in 24 hours and can only be used once.
+              Email sent to <strong>{{ email }}</strong>. The link expires in
+              24 hours and can only be used once.
             </p>
           {% else %}
             <p class="onboarding-lead">
-              We sent a verification link to <strong>{{ email }}</strong>.
-              The link expires in 24 hours and can only be used once.
+              Email delivery is not configured.
+              {% if email %}Verification is still required for <strong>{{ email }}</strong>.{% endif %}
             </p>
+          {% endif %}
+          {% if debug_verification_url %}
+            <p class="onboarding-lead">Debug verification link:</p>
+            <p class="debug-verification-link"><a href="{{ debug_verification_url }}">{{ debug_verification_url }}</a></p>
+            <p class="onboarding-footnote">This link is shown only in local debug mode and expires in 24 hours.</p>
           {% endif %}
         {% endif %}
         {% if allow_resend %}
           <form method="post" action="{{ url_for('main.resend_verification') }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button class="onboarding-primary" type="submit">Resend verification email</button>
+            <button
+              class="onboarding-primary"
+              type="submit"
+              id="resend-verification"
+              data-cooldown="{{ cooldown_remaining|default(0) }}"
+              {% if cooldown_remaining|default(0) > 0 %}disabled{% endif %}
+            >
+              {% if cooldown_remaining|default(0) > 0 %}
+                Resend in {{ cooldown_remaining }} seconds
+              {% else %}
+                Resend verification email
+              {% endif %}
+            </button>
           </form>
           <p class="onboarding-footnote">For security, you can request a new link once every 60 seconds.</p>
         {% else %}
@@ -53,5 +69,23 @@
         {% endif %}
       </section>
     </main>
+    <script>
+      (() => {
+        const button = document.querySelector("#resend-verification");
+        if (!button) return;
+        let remaining = Number(button.dataset.cooldown);
+        if (!Number.isFinite(remaining) || remaining <= 0) return;
+        const timer = window.setInterval(() => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            button.disabled = false;
+            button.textContent = "Resend verification email";
+            window.clearInterval(timer);
+          } else {
+            button.textContent = `Resend in ${remaining} seconds`;
+          }
+        }, 1000);
+      })();
+    </script>
   </body>
 </html>

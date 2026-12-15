@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import smtplib
 import sqlite3
 import tempfile
 import unittest
@@ -15,7 +16,12 @@ from unittest.mock import patch
 from werkzeug.security import check_password_hash
 
 from app import create_app
-from app.email_sender import ConsoleEmailSender
+from app.email_sender import (
+    ConsoleEmailSender,
+    SmtpEmailSender,
+    UnconfiguredEmailSender,
+    create_email_sender,
+)
 from tests.helpers import csrf_post
 
 
@@ -33,7 +39,11 @@ class AuthTests(unittest.TestCase):
         self.addCleanup(self.temp_dir.cleanup)
         self.database_path = Path(self.temp_dir.name) / "auth.sqlite"
         self.app = create_app(
-            {"TESTING": True, "DATABASE": str(self.database_path)}
+            {
+                "TESTING": True,
+                "DEBUG": False,
+                "DATABASE": str(self.database_path),
+            }
         )
         self.email_sender = RecordingEmailSender()
         self.app.extensions["email_sender"] = self.email_sender
@@ -86,6 +96,7 @@ class AuthTests(unittest.TestCase):
 
     def test_console_verification_mode_explains_where_the_link_is(self):
         self.app.extensions["email_sender"] = ConsoleEmailSender()
+        self.app.debug = True
 
         with patch("builtins.print") as print_mock:
             response = self._signup()
@@ -93,10 +104,123 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(print_mock.call_args.kwargs["flush"])
         verification_page = self.client.get("/verify")
-        self.assertIn(b"Local demo mode does not send email.", verification_page.data)
-        self.assertIn(b"terminal running", verification_page.data)
-        self.assertIn(b"verification link for", verification_page.data)
-        self.assertNotIn(b"We sent a verification link", verification_page.data)
+        self.assertIn(b"Email delivery is not configured", verification_page.data)
+        self.assertIn(b"Debug verification link:", verification_page.data)
+        self.assertIn(b"/verify/", verification_page.data)
+        self.assertIn(b"Resend in", verification_page.data)
+
+    def test_verification_page_does_not_expose_link_outside_debug_mode(self):
+        self.app.extensions["email_sender"] = ConsoleEmailSender()
+        self.app.debug = False
+
+        with patch("builtins.print"):
+            self._signup()
+        verification_page = self.client.get("/verify")
+
+        self.assertIn(b"Email delivery is not configured", verification_page.data)
+        self.assertNotIn(b"Debug verification link:", verification_page.data)
+        self.assertNotIn(b"https://localhost/verify/", verification_page.data)
+
+    def test_smtp_verification_page_reports_recipient_and_cooldown(self):
+        sender = SmtpEmailSender("smtp.example.com", 587, "sender@example.com")
+        self.app.extensions["email_sender"] = sender
+        with patch.object(sender, "send_verification"):
+            response = self._signup()
+
+        self.assertEqual(response.status_code, 302)
+        page = self.client.get("/verify")
+        self.assertIn(b"Email sent to", page.data)
+        self.assertIn(b"alex@example.com", page.data)
+        self.assertIn(b"Resend in", page.data)
+
+        too_soon = csrf_post(self.client, "/verify/resend")
+        self.assertEqual(too_soon.status_code, 429)
+        self.assertIn(b"Please wait before requesting another", too_soon.data)
+
+        with closing(sqlite3.connect(self.database_path)) as database:
+            old_created_at = (
+                datetime.now(timezone.utc) - timedelta(seconds=61)
+            ).isoformat(timespec="microseconds")
+            database.execute(
+                "UPDATE email_verification_tokens SET created_at = ?",
+                (old_created_at,),
+            )
+            database.commit()
+        ready_page = self.client.get("/verify")
+        self.assertIn(b"Resend verification email", ready_page.data)
+        self.assertIn(b'data-cooldown="0"', ready_page.data)
+
+        with patch.object(sender, "send_verification") as resend_mock:
+            resent = csrf_post(self.client, "/verify/resend")
+        self.assertEqual(resent.status_code, 302)
+        resend_mock.assert_called_once()
+
+    def test_production_without_smtp_does_not_expose_or_accept_verification_link(self):
+        self.app.extensions["email_sender"] = UnconfiguredEmailSender()
+        self.app.debug = False
+
+        response = self._signup()
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn(b"Email delivery is not configured", response.data)
+        self.assertNotIn(b"Debug verification link:", response.data)
+        home = self.client.get("/")
+        self.assertEqual(home.status_code, 302)
+        self.assertEqual(home.headers["Location"], "/verify")
+        with closing(sqlite3.connect(self.database_path)) as database:
+            verified_at = database.execute(
+                "SELECT email_verified_at FROM users"
+            ).fetchone()[0]
+        self.assertIsNone(verified_at)
+
+    def test_missing_smtp_uses_console_only_in_debug_or_test_mode(self):
+        self.assertIsInstance(
+            create_email_sender({"DEBUG": True}), ConsoleEmailSender
+        )
+        self.assertIsInstance(
+            create_email_sender({"TESTING": True}), ConsoleEmailSender
+        )
+        self.assertIsInstance(
+            create_email_sender({"DEBUG": False, "TESTING": False}),
+            UnconfiguredEmailSender,
+        )
+
+    def test_smtp_email_uses_silvershield_subject_and_body(self):
+        sender = SmtpEmailSender(
+            "smtp.example.com", 587, "sender@example.com"
+        )
+        with patch("app.email_sender.smtplib.SMTP") as smtp_factory:
+            sender.send_verification(
+                "alex@example.com", "https://example.com/verify/token"
+            )
+
+        message = (
+            smtp_factory.return_value.__enter__.return_value.send_message
+            .call_args.args[0]
+        )
+        self.assertEqual(message["Subject"], "Verify your SilverShield email")
+        self.assertIn("verify your SilverShield account", message.get_content())
+        self.assertIn("https://example.com/verify/token", message.get_content())
+
+    def test_smtp_errors_are_logged_with_context(self):
+        sender = SmtpEmailSender(
+            "smtp.example.com", 587, "sender@example.com"
+        )
+        with patch("app.email_sender.smtplib.SMTP") as smtp_factory:
+            smtp_factory.return_value.__enter__.return_value.send_message.side_effect = (
+                smtplib.SMTPAuthenticationError(535, b"Authentication failed")
+            )
+            with self.assertLogs("app.email_sender", level="ERROR") as captured:
+                with self.assertRaisesRegex(
+                    RuntimeError, "Verification email delivery failed"
+                ):
+                    sender.send_verification(
+                        "alex@example.com", "https://example.com/verify/token"
+                    )
+
+        self.assertIn("alex@example.com", captured.output[0])
+        self.assertIn("smtp.example.com", captured.output[0])
+        self.assertIn("Authentication failed", captured.output[0])
 
     def test_signup_rejects_duplicate_email_case_insensitively(self):
         first = self._signup("Alex@Example.com")

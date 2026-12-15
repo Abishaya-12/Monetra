@@ -19,13 +19,20 @@ class EmailSender(ABC):
 
 
 class ConsoleEmailSender(EmailSender):
-    """Print verification links for local development."""
+    """Print verification links for local development and tests."""
 
     def send_verification(self, email: str, verification_url: str) -> None:
         print(
-            f"Monetra verification link for {email}: {verification_url}",
+            f"SilverShield verification link for {email}: {verification_url}",
             flush=True,
         )
+
+
+class UnconfiguredEmailSender(EmailSender):
+    """Reject verification delivery when production SMTP is not configured."""
+
+    def send_verification(self, email: str, verification_url: str) -> None:
+        raise RuntimeError("Email delivery is not configured")
 
 
 class SmtpEmailSender(EmailSender):
@@ -59,11 +66,11 @@ class SmtpEmailSender(EmailSender):
 
     def send_verification(self, email: str, verification_url: str) -> None:
         message = EmailMessage()
-        message["Subject"] = "Verify your Monetra email"
+        message["Subject"] = "Verify your SilverShield email"
         message["From"] = self.from_email
         message["To"] = email
         message.set_content(
-            "Use this link to verify your Monetra account. "
+            "Use this link to verify your SilverShield account. "
             "It expires in 24 hours and can only be used once:\n\n"
             f"{verification_url}\n"
         )
@@ -77,15 +84,17 @@ class SmtpEmailSender(EmailSender):
                     server.login(self.username, self.password)
                 server.send_message(message)
         except (OSError, smtplib.SMTPException) as error:
-            logger.error(
-                "Could not send account verification email (%s)",
-                type(error).__name__,
+            logger.exception(
+                "Could not send SilverShield verification email to %s via %s: %s",
+                email,
+                self.host,
+                error,
             )
             raise RuntimeError("Verification email delivery failed") from error
 
 
 def create_email_sender(config: Mapping[str, object]) -> EmailSender:
-    """Use SMTP when a host is configured; otherwise print links to the console."""
+    """Use SMTP when configured; keep link output confined to debug/test mode."""
     host = str(config.get("SMTP_HOST") or "").strip()
     username = str(config.get("SMTP_USERNAME") or "")
     password = str(config.get("SMTP_PASSWORD") or "")
@@ -95,7 +104,9 @@ def create_email_sender(config: Mapping[str, object]) -> EmailSender:
             raise ValueError(
                 "SMTP_HOST is required when SMTP credentials or sender are configured"
             )
-        return ConsoleEmailSender()
+        if config.get("DEBUG") or config.get("TESTING"):
+            return ConsoleEmailSender()
+        return UnconfiguredEmailSender()
 
     return SmtpEmailSender(
         host=host,
