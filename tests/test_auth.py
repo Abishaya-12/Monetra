@@ -42,6 +42,7 @@ class AuthTests(unittest.TestCase):
             {
                 "TESTING": True,
                 "DEBUG": False,
+                "DEMO_AUTOVERIFY": False,
                 "DATABASE": str(self.database_path),
             }
         )
@@ -93,6 +94,64 @@ class AuthTests(unittest.TestCase):
             datetime.fromisoformat(token_record[1]),
             datetime.now(timezone.utc) + timedelta(hours=23, minutes=59),
         )
+
+    def test_demo_autoverify_marks_user_verified_and_skips_email(self):
+        self.app.config["DEMO_AUTOVERIFY"] = True
+        signup_page = self.client.get("/signup")
+        self.assertIn(b"Demo mode: email verification skipped", signup_page.data)
+
+        response = self._signup()
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/onboarding/1")
+        self.assertEqual(self.email_sender.deliveries, [])
+        with closing(sqlite3.connect(self.database_path)) as database:
+            user = database.execute(
+                "SELECT email_verified_at FROM users"
+            ).fetchone()
+            token_count = database.execute(
+                "SELECT COUNT(*) FROM email_verification_tokens"
+            ).fetchone()[0]
+        self.assertIsNotNone(user[0])
+        self.assertEqual(token_count, 0)
+
+    def test_demo_autoverify_is_inactive_when_environment_variable_is_unset(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch("app.load_dotenv"),
+                patch.dict(os.environ, {"FLASK_DEBUG": "0"}, clear=True),
+            ):
+                app = create_app(
+                    {
+                        "TESTING": True,
+                        "DEBUG": False,
+                        "SECRET_KEY": "test-secret",
+                        "DATABASE": str(Path(temp_dir) / "default.sqlite"),
+                    }
+                )
+            client = app.test_client()
+
+            with patch("builtins.print"):
+                response = csrf_post(
+                    client,
+                    "/signup",
+                    data={
+                        "email": "default@example.com",
+                        "password": "long-password",
+                    },
+                )
+
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(response.headers["Location"], "/verify")
+            with closing(sqlite3.connect(app.config["DATABASE"])) as database:
+                user = database.execute(
+                    "SELECT email_verified_at FROM users"
+                ).fetchone()
+                token_count = database.execute(
+                    "SELECT COUNT(*) FROM email_verification_tokens"
+                ).fetchone()[0]
+            self.assertIsNone(user[0])
+            self.assertEqual(token_count, 1)
 
     def test_console_verification_mode_explains_where_the_link_is(self):
         self.app.extensions["email_sender"] = ConsoleEmailSender()

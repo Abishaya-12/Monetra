@@ -36,6 +36,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
     app.config.from_mapping(
         SECRET_KEY=secret_key,
+        DEMO_AUTOVERIFY=os.environ.get("DEMO_AUTOVERIFY", "0") == "1",
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=not debug_enabled,

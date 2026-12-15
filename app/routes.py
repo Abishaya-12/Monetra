@@ -303,16 +303,20 @@ def signup():
             _record_auth_failure(email)
         else:
             database = get_db()
+            created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            demo_autoverify = bool(current_app.config["DEMO_AUTOVERIFY"])
             try:
                 cursor = database.execute(
                     """
-                    INSERT INTO users (email, password_hash, created_at)
-                    VALUES (?, ?, ?)
+                    INSERT INTO users (
+                        email, password_hash, email_verified_at, created_at
+                    ) VALUES (?, ?, ?, ?)
                     """,
                     (
                         email,
                         generate_password_hash(password),
-                        datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        created_at if demo_autoverify else None,
+                        created_at,
                     ),
                 )
             except sqlite3.IntegrityError:
@@ -324,6 +328,8 @@ def signup():
                 user_id = int(cursor.lastrowid)
                 session.clear()
                 session["user_id"] = user_id
+                if demo_autoverify:
+                    return redirect(url_for("main.onboarding", step=1))
                 try:
                     _issue_verification_email(user_id, email)
                 except RuntimeError as delivery_error:
@@ -345,7 +351,12 @@ def signup():
                     ), 503
                 return redirect(url_for("main.verify_email"))
 
-    return render_template("signup.html", error=error, email=email), (
+    return render_template(
+        "signup.html",
+        error=error,
+        email=email,
+        demo_autoverify=bool(current_app.config["DEMO_AUTOVERIFY"]),
+    ), (
         429 if rate_limited else 400 if error else 200
     )
 

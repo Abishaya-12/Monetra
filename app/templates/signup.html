@@ -20,6 +20,9 @@
         <p class="eyebrow">CREATE YOUR ACCOUNT</p>
         <h1>Sign up</h1>
         <p class="onboarding-lead">Create an account to begin your Monetra setup.</p>
+        {% if demo_autoverify %}
+          <p class="onboarding-footnote" role="status">Demo mode: email verification skipped</p>
+        {% endif %}
         <form method="post" class="contact-form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <label for="signup-email">Email address</label>

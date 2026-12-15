@@ -96,6 +96,8 @@ python scripts/demo.py
 
 To send verification emails through Brevo, set `BREVO_API_KEY` and `EMAIL_FROM` in `.env`. Monetra posts messages to Brevo's transactional email API. If Brevo is not configured, Monetra uses SMTP when `SMTP_HOST` is set; configure `SMTP_PORT` and `SMTP_FROM_EMAIL`, and optionally set `SMTP_USERNAME` and `SMTP_PASSWORD` together. `SMTP_USE_TLS=1` enables STARTTLS. If neither provider is configured, verification links are printed to the application terminal. Keep provider credentials private. Email verification is required before onboarding and dashboard access.
 
+For demos only, set `DEMO_AUTOVERIFY=1` to skip email delivery and mark new accounts verified. It is off by default; do not enable it in production.
+
 ### Admin alert contacts
 
 Set `ADMIN_EMAILS` in `.env` to a comma-separated allowlist of verified account emails. These accounts can manage multiple WhatsApp alert contacts for their own account from **Manage alert contacts** on the dashboard. Contacts are notified in priority order: the first receives the alert immediately, each next contact is tried after the response timeout, and a response stops further escalation. Leave the setting empty to disable admin contact management.
