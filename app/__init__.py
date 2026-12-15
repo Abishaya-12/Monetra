@@ -6,6 +6,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from flask import Flask
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .alerts import create_alert_dispatcher
 from .config import DEFAULT_RISK_THRESHOLD
@@ -32,6 +33,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             )
 
     app = Flask(__name__, instance_relative_config=True)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
     app.config.from_mapping(
         SECRET_KEY=secret_key,
         SESSION_COOKIE_HTTPONLY=True,

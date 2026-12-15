@@ -6,10 +6,34 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
+from flask import url_for
+
 from app import create_app
 
 
 class AppTests(unittest.TestCase):
+    def test_proxy_fix_generates_https_external_urls(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "test.sqlite"
+            app = create_app({"TESTING": True, "DATABASE": str(database_path)})
+            app.add_url_rule(
+                "/proxy-external-url",
+                endpoint="proxy_external_url",
+                view_func=lambda: url_for("main.health", _external=True),
+            )
+
+            response = app.test_client().get(
+                "/proxy-external-url",
+                base_url="http://internal",
+                headers={
+                    "X-Forwarded-Proto": "https",
+                    "X-Forwarded-Host": "monetra.example",
+                },
+            )
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_data(as_text=True), "https://monetra.example/health")
+
     def test_health_route_and_schema(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "test.sqlite"
