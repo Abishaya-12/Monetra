@@ -107,7 +107,7 @@
       return Number.isNaN(date.getTime()) ? transaction.timestamp : date.toLocaleString();
     });
     const scores = chronological.map((transaction) => Math.round(transaction.risk_score * 100));
-    const colors = scores.map((score) => (score >= 80 ? "#dc5b5b" : score >= 50 ? "#e6a631" : "#32a979"));
+    const colors = scores.map((score) => (score >= 80 ? "#c92a3a" : score >= 50 ? "#9a5b00" : "#11613c"));
     if (!chart) {
       chart = new window.Chart(chartCanvas, {
         type: "line",
@@ -116,8 +116,8 @@
           datasets: [{
             label: "Risk score",
             data: scores,
-            borderColor: "#167a75",
-            backgroundColor: "rgba(22, 122, 117, 0.10)",
+            borderColor: "#5b3df5",
+            backgroundColor: "rgba(91, 61, 245, 0.10)",
             pointBackgroundColor: colors,
             pointBorderColor: colors,
             pointRadius: 4,
