@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -108,6 +109,39 @@ class WhatsAppDemoTests(unittest.TestCase):
         self.assertEqual(test_alert[1], "pending")
         self.assertEqual(test_alert[2], "whatsapp_test")
         self.assertIn("no bank transaction occurred", test_alert[3])
+
+    def test_test_messenger_uses_interactive_message_after_recent_inbound(self):
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.execute(
+                "UPDATE contacts SET last_inbound_at = ? WHERE id = ?",
+                (
+                    datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    self.contact_id,
+                ),
+            )
+            database.commit()
+
+        response_context = MagicMock()
+        response_context.__enter__.return_value.read.return_value = (
+            b'{"messages":[{"id":"wamid.interactive"}]}'
+        )
+        with patch(
+            "app.alerts.urlopen", return_value=response_context
+        ) as urlopen:
+            response = csrf_post(
+                self.client,
+                "/whatsapp/test",
+                data={"contact_id": str(self.contact_id)},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+        self.assertEqual(payload["type"], "interactive")
+        titles = [
+            button["reply"]["title"]
+            for button in payload["interactive"]["action"]["buttons"]
+        ]
+        self.assertEqual(titles, ["Block", "It's me"])
 
     def test_test_messenger_requires_meta_credentials(self):
         self.app.config["WHATSAPP_ACCESS_TOKEN"] = ""

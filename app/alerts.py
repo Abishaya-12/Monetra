@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from html import escape
 from threading import Timer
 from typing import Callable
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -151,6 +151,31 @@ class WhatsAppNotifier(Notifier):
         if not re.fullmatch(r"[0-9]{8,15}", number):
             raise RuntimeError("A valid WhatsApp contact number is required")
 
+        last_inbound_at = contact.get("last_inbound_at") if contact else None
+        if last_inbound_at and self._received_within_24_hours(last_inbound_at):
+            self._send_interactive(number, alert_id, transaction, detection)
+        else:
+            self._send_template(number, alert_id, transaction, detection)
+
+    @staticmethod
+    def _received_within_24_hours(value: object) -> bool:
+        if not isinstance(value, str) or not value:
+            return False
+        try:
+            inbound = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if inbound.tzinfo is None:
+                inbound = inbound.replace(tzinfo=timezone.utc)
+            return 0 <= (datetime.now(timezone.utc) - inbound.astimezone(timezone.utc)).total_seconds() <= 86400
+        except (TypeError, ValueError):
+            return False
+
+    def _send_template(
+        self,
+        number: str,
+        alert_id: int,
+        transaction: Mapping[str, object],
+        detection: Detection,
+    ) -> None:
         parameters = [
             _template_text(transaction["direction"], 32),
             _template_text(transaction["amount"], 32),
@@ -198,6 +223,66 @@ class WhatsAppNotifier(Notifier):
                 ],
             },
         }
+        self._post_message(payload)
+
+    def _send_interactive(
+        self,
+        number: str,
+        alert_id: int,
+        transaction: Mapping[str, object],
+        detection: Detection,
+    ) -> None:
+        body = (
+            f"Monetra alert: {_template_text(transaction['direction'], 32)} "
+            f"{_template_text(transaction['amount'], 32)} to "
+            f"{_template_text(transaction['receiver'], 120)}. "
+            f"Risk: {detection.risk_score:.2f}. {_template_text(detection.reason, 240)}"
+        )
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": number,
+            "type": "interactive",
+            "interactive": {
+                "type": "button",
+                "body": {"text": body},
+                "action": {
+                    "buttons": [
+                        {
+                            "type": "reply",
+                            "reply": {
+                                "id": f"alert:{alert_id}:blocked",
+                                "title": "Block",
+                            },
+                        },
+                        {
+                            "type": "reply",
+                            "reply": {
+                                "id": f"alert:{alert_id}:confirmed",
+                                "title": "It's me",
+                            },
+                        },
+                    ]
+                },
+            },
+        }
+        self._post_message(payload)
+
+    def send_confirmation(self, number: str, alert_id: int, status: str) -> None:
+        """Send a short confirmation after a WhatsApp button reply."""
+        if not re.fullmatch(r"[0-9]{8,15}", number):
+            raise RuntimeError("A valid WhatsApp contact number is required")
+        response = "blocked" if status == "blocked" else "confirmed as safe"
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": number,
+            "type": "text",
+            "text": {"body": f"Thanks. Monetra alert #{alert_id} was {response}."},
+        }
+        self._post_message(payload)
+
+    def _post_message(self, payload: Mapping[str, object]) -> None:
         request = Request(
             (
                 "https://graph.facebook.com/"
@@ -213,6 +298,14 @@ class WhatsAppNotifier(Notifier):
         try:
             with urlopen(request, timeout=self.timeout_seconds) as response:
                 result = json.loads(response.read().decode("utf-8"))
+        except HTTPError as error:
+            try:
+                detail = json.loads(error.read().decode("utf-8"))
+                message = detail.get("error", {}).get("message")
+            except (json.JSONDecodeError, UnicodeDecodeError, AttributeError):
+                message = None
+            reason = str(message or error.reason or "Meta API rejected the message")
+            raise RuntimeError(reason) from error
         except (
             URLError,
             TimeoutError,
@@ -486,9 +579,22 @@ class AlertDispatcher:
     ) -> None:
         try:
             self.notifier.send_alert(alert_id, transaction, detection, contact)
-        except RuntimeError:
+        except RuntimeError as error:
             logger.exception("Alert delivery failed; using console fallback")
+            with closing(sqlite3.connect(self.database_path)) as database:
+                database.execute(
+                    "UPDATE alerts SET delivery_error = ? WHERE id = ?",
+                    (str(error), alert_id),
+                )
+                database.commit()
             ConsoleNotifier().send_alert(alert_id, transaction, detection, contact)
+        else:
+            with closing(sqlite3.connect(self.database_path)) as database:
+                database.execute(
+                    "UPDATE alerts SET delivery_error = NULL WHERE id = ?",
+                    (alert_id,),
+                )
+                database.commit()
 
     def _escalate(
         self,

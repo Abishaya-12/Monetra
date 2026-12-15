@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from app import create_app
 
@@ -127,6 +128,63 @@ class WhatsAppWebhookTests(unittest.TestCase):
         self.assertEqual(
             statuses, [(blocked_id, "blocked"), (confirmed_id, "confirmed")]
         )
+
+    def test_interactive_reply_records_inbound_and_sends_confirmation(self):
+        alert_id = self._create_alert()
+        with closing(sqlite3.connect(self.database_path)) as database:
+            database.execute(
+                """
+                INSERT INTO contacts (name, whatsapp_number)
+                VALUES ('Reply contact', '919876543210')
+                """
+            )
+            database.commit()
+
+        self.app.config["WHATSAPP_ACCESS_TOKEN"] = "test-token"
+        self.app.config["WHATSAPP_PHONE_NUMBER_ID"] = "test-phone"
+        payload = {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "messages": [
+                                    {
+                                        "from": "919876543210",
+                                        "type": "interactive",
+                                        "interactive": {
+                                            "button_reply": {
+                                                "id": f"alert:{alert_id}:confirmed"
+                                            }
+                                        },
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+        response_context = MagicMock()
+        response_context.__enter__.return_value.read.return_value = (
+            b'{"messages":[{"id":"wamid.confirmation"}]}'
+        )
+        with patch("app.alerts.urlopen", return_value=response_context):
+            response = self._post_signed(payload)
+
+        self.assertEqual(response.status_code, 200)
+        with closing(sqlite3.connect(self.database_path)) as database:
+            status, inbound = database.execute(
+                """
+                SELECT
+                    (SELECT status FROM alerts WHERE id = ?),
+                    last_inbound_at
+                FROM contacts WHERE whatsapp_number = '919876543210'
+                """,
+                (alert_id,),
+            ).fetchone()
+        self.assertEqual(status, "confirmed")
+        self.assertIsNotNone(inbound)
 
     def test_invalid_signature_and_garbage_payloads_are_handled(self):
         alert_id = self._create_alert()

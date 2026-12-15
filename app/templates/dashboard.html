@@ -90,6 +90,9 @@
                 <div class="alert-copy">
                   <strong>{{ alert.direction|title }} {{ "%.2f"|format(alert.amount) }} · {{ alert.receiver }}</strong>
                   <span>{{ alert.risk_reason }}</span>
+                  {% if alert.delivery_error %}
+                    <span class="delivery-error">delivery failed: {{ alert.delivery_error }}</span>
+                  {% endif %}
                 </div>
                 <span class="status-badge status-{{ alert.status }}">{{ alert.status|title }}</span>
               </li>

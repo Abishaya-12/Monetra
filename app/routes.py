@@ -550,18 +550,33 @@ def onboarding(step: int):
             telegram_chat_id = request.form.get("telegram_chat_id", "").strip()
             raw_whatsapp_number = request.form.get("whatsapp_number", "").strip()
             whatsapp_number = _normalize_whatsapp_number(raw_whatsapp_number)
+            telegram_enabled = bool(current_app.config.get("TELEGRAM_BOT_TOKEN"))
+            if not telegram_enabled:
+                telegram_chat_id = ""
 
             if not name:
                 error = "Enter a contact name."
-            elif raw_whatsapp_number and not re.fullmatch(
+            elif not whatsapp_number:
+                error = "Enter a WhatsApp number with country code."
+            elif not re.fullmatch(
                 r"[0-9]{8,15}", whatsapp_number
             ):
                 error = (
                     "Enter a WhatsApp number with 8 to 15 digits, including "
                     "the country code."
                 )
-            elif not telegram_chat_id and not whatsapp_number:
-                error = "Enter a Telegram chat ID or a WhatsApp number."
+            elif telegram_enabled and telegram_chat_id and not re.fullmatch(
+                r"[0-9]+", telegram_chat_id
+            ):
+                error = "Enter a valid Telegram chat ID."
+            elif database.execute(
+                """
+                SELECT 1 FROM contacts
+                WHERE user_id = ? AND whatsapp_number = ?
+                """,
+                (user_id, whatsapp_number),
+            ).fetchone():
+                error = "That WhatsApp number is already saved."
             else:
                 try:
                     database.execute(
@@ -609,6 +624,7 @@ def onboarding(step: int):
         name=name,
         telegram_chat_id=telegram_chat_id,
         whatsapp_number=whatsapp_number,
+        telegram_enabled=bool(current_app.config.get("TELEGRAM_BOT_TOKEN")),
     ), (400 if error else 200)
 
 
@@ -682,7 +698,7 @@ def whatsapp_test():
         dict(row)
         for row in database.execute(
             """
-            SELECT id, name, whatsapp_number FROM contacts
+            SELECT id, name, whatsapp_number, last_inbound_at FROM contacts
             WHERE user_id = ? AND enabled = 1 AND whatsapp_number IS NOT NULL
             ORDER BY priority, id
             """,
@@ -765,17 +781,19 @@ def whatsapp_test():
                     Detection(0.0, reason, False),
                     contact,
                 )
-            except RuntimeError:
+            except RuntimeError as delivery_error:
                 current_app.logger.error(
                     "WhatsApp test delivery failed for user %s, alert %s",
                     user_id,
                     alert_id,
                 )
-                error = (
-                    "Meta did not confirm the test message. Check the access "
-                    "token, phone number ID, approved template, and recipient "
-                    "opt-in."
+                reason = str(delivery_error)
+                database.execute(
+                    "UPDATE alerts SET delivery_error = ? WHERE id = ?",
+                    (reason, alert_id),
                 )
+                database.commit()
+                error = f"delivery failed: {reason}"
                 status_code = 502
             else:
                 success = (
@@ -787,7 +805,7 @@ def whatsapp_test():
         dict(row)
         for row in database.execute(
             """
-            SELECT alerts.id, alerts.status, alerts.created_at
+            SELECT alerts.id, alerts.status, alerts.created_at, alerts.delivery_error
             FROM alerts
             JOIN transactions ON transactions.id = alerts.transaction_id
             WHERE transactions.user_id = ?
@@ -1039,19 +1057,91 @@ def whatsapp_webhook():
                 if not isinstance(messages, list):
                     continue
                 for message in messages:
-                    if (
-                        not isinstance(message, Mapping)
-                        or message.get("type") != "button"
-                    ):
+                    if not isinstance(message, Mapping):
                         continue
-                    button = message.get("button")
-                    payload = (
-                        button.get("payload") if isinstance(button, Mapping) else None
-                    )
+                    sender = str(message.get("from", "")).strip()
+                    if sender:
+                        get_db().execute(
+                            """
+                            UPDATE contacts SET last_inbound_at = ?
+                            WHERE whatsapp_number = ? OR whatsapp_number = ?
+                            """,
+                            (
+                                datetime.now(timezone.utc).isoformat(
+                                    timespec="seconds"
+                                ),
+                                sender,
+                                sender.lstrip("+"),
+                            ),
+                        )
+                        get_db().commit()
+
+                    message_type = message.get("type")
+                    payload = None
+                    if message_type == "button":
+                        button = message.get("button")
+                        payload = (
+                            button.get("payload")
+                            if isinstance(button, Mapping)
+                            else None
+                        )
+                    elif message_type == "interactive":
+                        interactive = message.get("interactive")
+                        reply = (
+                            interactive.get("button_reply")
+                            if isinstance(interactive, Mapping)
+                            else None
+                        )
+                        payload = (
+                            reply.get("id") or reply.get("payload")
+                            if isinstance(reply, Mapping)
+                            else None
+                        )
                     if not isinstance(payload, str):
                         continue
                     try:
-                        update_alert_status(get_db(), payload)
+                        updated = update_alert_status(get_db(), payload)
                     except ValueError:
                         continue
+                    if not updated:
+                        continue
+
+                    alert_id, status = (
+                        int(payload.split(":")[1]),
+                        payload.split(":")[2],
+                    )
+                    number = sender.lstrip("+")
+                    access_token = str(
+                        current_app.config.get("WHATSAPP_ACCESS_TOKEN") or ""
+                    )
+                    phone_number_id = str(
+                        current_app.config.get("WHATSAPP_PHONE_NUMBER_ID") or ""
+                    )
+                    if number and access_token and phone_number_id:
+                        notifier = WhatsAppNotifier(
+                            access_token=access_token,
+                            phone_number_id=phone_number_id,
+                            template_name=str(
+                                current_app.config.get(
+                                    "WHATSAPP_TEMPLATE_NAME", "monetra_alert"
+                                )
+                            ),
+                            template_language=str(
+                                current_app.config.get(
+                                    "WHATSAPP_TEMPLATE_LANGUAGE", "en"
+                                )
+                            ),
+                            api_version=str(
+                                current_app.config.get(
+                                    "WHATSAPP_API_VERSION", "v21.0"
+                                )
+                            ),
+                        )
+                        try:
+                            notifier.send_confirmation(number, alert_id, status)
+                        except RuntimeError as error:
+                            current_app.logger.error(
+                                "WhatsApp confirmation delivery failed: %s",
+                                error,
+                            )
     return jsonify(status="ok")

@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     transaction_id INTEGER NOT NULL REFERENCES transactions(id),
     created_at TEXT NOT NULL,
+    delivery_error TEXT,
     status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'confirmed', 'blocked', 'escalated'))
 );
@@ -74,6 +75,7 @@ CREATE TABLE IF NOT EXISTS contacts (
     name TEXT NOT NULL,
     telegram_chat_id TEXT,
     whatsapp_number TEXT,
+    last_inbound_at TEXT,
     priority INTEGER NOT NULL DEFAULT 1 CHECK (priority > 0),
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     UNIQUE (user_id, telegram_chat_id),

@@ -102,13 +102,13 @@ Set `ADMIN_EMAILS` in `.env` to a comma-separated allowlist of verified account 
 
 ### Telegram alerts
 
-Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` in `.env`, add a contact with a Telegram chat ID in onboarding, and configure Telegram to send callback updates to `/telegram/webhook` with the matching secret header. Without a bot token, Monetra uses console notifications.
+Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` in `.env` to enable the optional Telegram fallback field during onboarding. Configure Telegram to send callback updates to `/telegram/webhook` with the matching secret header. The Telegram code remains available, but WhatsApp is the primary alert channel.
 
 ### WhatsApp alerts (Meta Cloud API)
 
 Set `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, and `WHATSAPP_APP_SECRET` in `.env`. The optional template settings default to `WHATSAPP_TEMPLATE_NAME=monetra_alert`, `WHATSAPP_TEMPLATE_LANGUAGE=en`, and `WHATSAPP_API_VERSION=v21.0`. Create and get Meta approval for a WhatsApp message template named `monetra_alert` in the selected language. It must have five body text variables, in order: transaction direction (`{{1}}`), amount (`{{2}}`), receiver (`{{3}}`), risk score (`{{4}}`), and reason (`{{5}}`), followed by two quick-reply buttons labeled **Block** and **It's me**. The first button maps to the blocked callback and the second to confirmed.
 
-Add a WhatsApp number with its country code (digits only after saving) to a contact during onboarding. When both channels are configured, Monetra prefers WhatsApp for contacts with a WhatsApp number, then falls back to Telegram if that contact has a Telegram chat ID. Otherwise it uses the console.
+Add a WhatsApp number with its country code (digits only) to a contact during onboarding. WhatsApp is the primary channel. If the contact has messaged Monetra in the last 24 hours, alerts are sent as interactive messages with **Block** and **It's me** buttons. Otherwise, Monetra sends the approved `WHATSAPP_TEMPLATE_NAME` template. If WhatsApp is unavailable, configured Telegram contacts can be used as a fallback.
 
 To test delivery, open **WhatsApp test** from the dashboard and send the preview to a saved WhatsApp contact who has opted in. This sends a real approved template through Meta Cloud API; it creates a clearly labelled test alert but does not make a bank transaction. The quick-reply status updates work when the signed webhook below is configured.
 

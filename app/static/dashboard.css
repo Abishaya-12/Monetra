@@ -386,6 +386,11 @@ button:disabled {
   font-size: 9px;
 }
 
+.alert-copy .delivery-error {
+  color: var(--alert);
+  font-weight: 700;
+}
+
 .status-badge {
   display: inline-flex;
   align-items: center;

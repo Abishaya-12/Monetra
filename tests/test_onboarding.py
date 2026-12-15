@@ -61,14 +61,14 @@ class OnboardingTests(unittest.TestCase):
         )
         self.assertEqual(invalid_contact.status_code, 400)
         self.assertIn(
-            b"Enter a Telegram chat ID or a WhatsApp number",
+            b"Enter a WhatsApp number",
             invalid_contact.data,
         )
 
         response = csrf_post(
             self.client,
             "/onboarding/2",
-            data={"name": "Alex", "telegram_chat_id": "123456789"},
+            data={"name": "Alex", "whatsapp_number": "919876543210"},
         )
         self.assertEqual(response.headers["Location"], "/onboarding/3")
         confirmation = self.client.get("/onboarding/3")
@@ -76,14 +76,14 @@ class OnboardingTests(unittest.TestCase):
 
         with closing(sqlite3.connect(self.database_path)) as database:
             contact = database.execute(
-                "SELECT name, telegram_chat_id FROM contacts WHERE user_id = ?",
+                "SELECT name, whatsapp_number FROM contacts WHERE user_id = ?",
                 (self.user_id,),
             ).fetchone()
             complete = database.execute(
                 "SELECT onboarding_completed_at FROM users WHERE id = ?",
                 (self.user_id,),
             ).fetchone()
-        self.assertEqual(contact, ("Alex", "123456789"))
+        self.assertEqual(contact, ("Alex", "919876543210"))
         self.assertIsNone(complete[0])
 
         response = csrf_post(self.client, "/onboarding/3")
@@ -101,9 +101,8 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(completed_setup.status_code, 302)
         self.assertEqual(completed_setup.headers["Location"], "/")
 
-    def test_onboarding_accepts_telegram_whatsapp_or_both(self):
+    def test_onboarding_accepts_whatsapp_and_optional_telegram(self):
         cases = (
-            ("telegram", {"telegram_chat_id": "123456789"}, "123456789", None),
             (
                 "whatsapp",
                 {"whatsapp_number": "+91 98765-43210"},
@@ -124,7 +123,13 @@ class OnboardingTests(unittest.TestCase):
             with self.subTest(channel=suffix):
                 database_path = Path(self.temp_dir.name) / f"{suffix}.sqlite"
                 app = create_app(
-                    {"TESTING": True, "DATABASE": str(database_path)}
+                    {
+                        "TESTING": True,
+                        "DATABASE": str(database_path),
+                        "TELEGRAM_BOT_TOKEN": (
+                            "test-token" if suffix == "both" else ""
+                        ),
+                    }
                 )
                 client = app.test_client()
                 csrf_post(
@@ -196,8 +201,8 @@ class OnboardingTests(unittest.TestCase):
         with closing(sqlite3.connect(self.database_path)) as database:
             database.execute(
                 """
-                INSERT INTO contacts (user_id, name, telegram_chat_id)
-                VALUES (?, 'Existing contact', '123456789')
+                INSERT INTO contacts (user_id, name, whatsapp_number)
+                VALUES (?, 'Existing contact', '919876543210')
                 """,
                 (self.user_id,),
             )
@@ -205,7 +210,7 @@ class OnboardingTests(unittest.TestCase):
         duplicate = csrf_post(
             self.client,
             "/onboarding/2",
-            data={"name": "Alex", "telegram_chat_id": "123456789"},
+            data={"name": "Alex", "whatsapp_number": "919876543210"},
         )
         self.assertEqual(duplicate.status_code, 400)
         self.assertIn(b"already saved", duplicate.data)

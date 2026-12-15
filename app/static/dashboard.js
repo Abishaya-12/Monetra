@@ -87,6 +87,12 @@
       const reason = document.createElement("span");
       reason.textContent = alert.risk_reason;
       copy.append(summary, reason);
+      if (alert.delivery_error) {
+        const deliveryError = document.createElement("span");
+        deliveryError.className = "delivery-error";
+        deliveryError.textContent = `delivery failed: ${alert.delivery_error}`;
+        copy.append(deliveryError);
+      }
       const badge = document.createElement("span");
       badge.className = `status-badge status-${alert.status}`;
       badge.textContent = titleCase(alert.status);

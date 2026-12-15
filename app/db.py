@@ -67,6 +67,8 @@ def init_db(app: Flask) -> None:
             database, "transactions", "scenario", "TEXT NOT NULL DEFAULT 'live'"
         )
         _ensure_column(database, "transactions", "demo_run_id", "INTEGER")
+        _ensure_column(database, "alerts", "delivery_error", "TEXT")
+        _ensure_column(database, "contacts", "last_inbound_at", "TEXT")
         database.commit()
 
     app.teardown_appcontext(close_db)
@@ -104,6 +106,9 @@ def _migrate_contacts(database: sqlite3.Connection) -> None:
     whatsapp_number = (
         "whatsapp_number" if "whatsapp_number" in columns else "NULL"
     )
+    last_inbound_at = (
+        "last_inbound_at" if "last_inbound_at" in columns else "NULL"
+    )
     database.execute("BEGIN IMMEDIATE")
     try:
         database.execute(
@@ -114,6 +119,7 @@ def _migrate_contacts(database: sqlite3.Connection) -> None:
                 name TEXT NOT NULL,
                 telegram_chat_id TEXT,
                 whatsapp_number TEXT,
+                last_inbound_at TEXT,
                 priority INTEGER NOT NULL DEFAULT 1 CHECK (priority > 0),
                 enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
                 UNIQUE (user_id, telegram_chat_id),
@@ -135,10 +141,10 @@ def _migrate_contacts(database: sqlite3.Connection) -> None:
             f"""
             INSERT INTO contacts_new (
                 id, user_id, name, telegram_chat_id, whatsapp_number, priority,
-                enabled
+                enabled, last_inbound_at
             )
             SELECT id, {user_id}, name, telegram_chat_id, {whatsapp_number},
-                   priority, enabled
+                   priority, enabled, {last_inbound_at}
             FROM contacts
             """
         )

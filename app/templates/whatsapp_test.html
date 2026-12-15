@@ -101,6 +101,9 @@
               <div class="alert-copy">
                 <strong>Test alert #{{ alert.id }}</strong>
                 <span>{{ alert.created_at }}</span>
+                {% if alert.delivery_error %}
+                  <span class="delivery-error">delivery failed: {{ alert.delivery_error }}</span>
+                {% endif %}
               </div>
               <span class="status-badge status-{{ alert.status }}">{{ alert.status|title }}</span>
             </li>
