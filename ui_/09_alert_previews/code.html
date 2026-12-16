@@ -1,0 +1,1300 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alert Previews — Monetra</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+  <style>/* ==========================================================================
+   Monetra Design System — "Your Money Has a Heartbeat"
+   Plain CSS with custom properties for Flask / Jinja export
+   ========================================================================== */
+
+:root {
+  /* Core Palette */
+  --violet: #5B3DF5;
+  --violet-deep: #4328D4;
+  --violet-soft: rgba(91, 61, 245, 0.12);
+  --magenta: #9B2FD1;
+  --coral: #FF6B5E;
+  --coral-soft: rgba(255, 107, 94, 0.16);
+
+  /* Surfaces & Text */
+  --bg: #F5F3FF;
+  --surface: rgba(255, 255, 255, 0.86);
+  --surface-strong: rgba(255, 255, 255, 0.95);
+  --surface-border: rgba(91, 61, 245, 0.14);
+  --text: #1B1638;
+  --muted: #5F5A7A;
+
+  /* Semantic Status (WCAG AA compliant) */
+  --alert: #C92A3A;
+  --alert-bg: #FFECEC;
+  --alert-border: rgba(201, 42, 58, 0.28);
+  --success: #11613C;
+  --success-bg: #E8F7EF;
+  --success-border: rgba(17, 97, 60, 0.26);
+  --warning: #9A5B00;
+  --warning-bg: #FFF5E5;
+
+  /* Geometry & Elevation */
+  --radius-card: 24px;
+  --radius-md: 16px;
+  --radius-pill: 999px;
+  --shadow-card: 0 20px 50px -16px rgba(91, 61, 245, 0.14), 0 4px 16px -4px rgba(27, 22, 56, 0.05);
+  --shadow-bar: 0 12px 32px -12px rgba(27, 22, 56, 0.12);
+  --shadow-alert: 0 20px 50px -14px rgba(201, 42, 58, 0.22);
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --tap-min: 48px;
+}
+
+/* Reset & Base */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  min-height: 1024px;
+  font-family: var(--font-sans);
+  font-size: 1.0625rem; /* 17px minimum */
+  line-height: 1.55;
+  color: var(--text);
+  background-color: var(--bg);
+  position: relative;
+  overflow-x: hidden;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+img, svg {
+  display: block;
+  max-width: 100%;
+}
+
+button, input, select, textarea {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+a {
+  color: var(--violet);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  color: var(--violet-deep);
+}
+
+:focus-visible {
+  outline: 3px solid var(--violet);
+  outline-offset: 3px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Subtle Aurora Background */
+.aurora-bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(620px 460px at 12% 10%, rgba(91, 61, 245, 0.12), transparent 70%),
+    radial-gradient(540px 440px at 88% 16%, rgba(155, 47, 209, 0.10), transparent 70%),
+    radial-gradient(520px 420px at 78% 85%, rgba(255, 107, 94, 0.08), transparent 70%),
+    var(--bg);
+  transition: background 0.6s ease;
+}
+
+body.is-alert .aurora-bg {
+  background:
+    radial-gradient(640px 480px at 16% 12%, rgba(255, 107, 94, 0.16), transparent 70%),
+    radial-gradient(540px 440px at 88% 18%, rgba(201, 42, 58, 0.10), transparent 70%),
+    radial-gradient(520px 420px at 50% 88%, rgba(91, 61, 245, 0.08), transparent 70%),
+    var(--bg);
+}
+
+/* Page Shell */
+.page-shell {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 20px 24px 64px;
+}
+
+/* Floating Rounded Glass Topbar */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 16px 10px 20px;
+  margin-bottom: 28px;
+  background: var(--surface);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-bar);
+  position: sticky;
+  top: 16px;
+  z-index: 40;
+}
+
+.topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: var(--text);
+  min-height: var(--tap-min);
+}
+
+.brand-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--violet), var(--magenta));
+  display: grid;
+  place-items: center;
+  color: #FFFFFF;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px -4px rgba(91, 61, 245, 0.45);
+}
+
+.wordmark {
+  font-weight: 700;
+  font-size: 1.25rem;
+  letter-spacing: -0.02em;
+}
+
+.demo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--violet-soft);
+  color: var(--violet-deep);
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.topbar-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap-min);
+  padding: 0 18px;
+  border-radius: var(--radius-pill);
+  text-decoration: none;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 1rem;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.nav-link:hover {
+  background: var(--violet-soft);
+  color: var(--text);
+}
+
+.nav-link.is-active {
+  background: var(--violet);
+  color: #FFFFFF;
+}
+
+.topbar-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.account-email {
+  font-size: 0.9375rem;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.btn-ghost-sm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--tap-min);
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--surface-border);
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.9375rem;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.btn-ghost-sm:hover {
+  background: #FFFFFF;
+  border-color: var(--violet);
+}
+
+/* Frosted Glass Cards */
+.card {
+  background: var(--surface);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  padding: 28px;
+}
+
+.card-highlight {
+  border-color: rgba(91, 61, 245, 0.42);
+  background: var(--surface-strong);
+  box-shadow: 0 24px 60px -16px rgba(91, 61, 245, 0.24);
+}
+
+.card-alert {
+  border-color: var(--alert-border);
+  box-shadow: var(--shadow-alert);
+}
+
+/* Typography Hierarchy */
+h1, .h1 {
+  margin: 0;
+  font-size: clamp(1.85rem, 3vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--text);
+}
+
+h2, .h2 {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  color: var(--text);
+}
+
+h3, .h3 {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.lead {
+  margin: 0;
+  font-size: 1.125rem;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.big-stat {
+  font-size: clamp(2.1rem, 3.2vw, 2.75rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+/* Buttons (48px min tap target) */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: var(--tap-min);
+  padding: 12px 24px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  font-weight: 600;
+  font-size: 1.0625rem;
+  line-height: 1.2;
+  cursor: pointer;
+  text-decoration: none;
+  transition: transform 0.16s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, var(--violet), var(--magenta));
+  color: #FFFFFF;
+  box-shadow: 0 12px 28px -8px rgba(91, 61, 245, 0.45);
+}
+
+.btn-primary:hover:not(:disabled) {
+  box-shadow: 0 16px 32px -8px rgba(91, 61, 245, 0.55);
+  color: #FFFFFF;
+}
+
+.btn-secondary {
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--text);
+  border-color: var(--surface-border);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: #FFFFFF;
+  border-color: var(--violet);
+}
+
+.btn-danger {
+  background: var(--alert);
+  color: #FFFFFF;
+  box-shadow: 0 10px 24px -8px rgba(201, 42, 58, 0.45);
+}
+
+.btn-block {
+  width: 100%;
+}
+
+.btn-sm {
+  min-height: var(--tap-min);
+  padding: 10px 18px;
+  font-size: 0.95rem;
+}
+
+.btn.is-active-choice {
+  background: var(--violet);
+  color: #FFFFFF;
+  border-color: var(--violet);
+}
+
+/* Form Controls */
+.form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.field-label {
+  font-weight: 600;
+  font-size: 1rem;
+  color: var(--text);
+}
+
+.input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.input {
+  width: 100%;
+  min-height: 52px;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid rgba(91, 61, 245, 0.22);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--text);
+  font-size: 1.0625rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.input.has-toggle {
+  padding-right: 84px;
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--violet);
+  box-shadow: 0 0 0 4px rgba(91, 61, 245, 0.14);
+}
+
+.input.is-error {
+  border-color: var(--alert);
+  background: #FFF9F9;
+}
+
+.input-toggle {
+  position: absolute;
+  right: 6px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 12px;
+  background: var(--violet-soft);
+  color: var(--violet-deep);
+  font-weight: 600;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.field-hint {
+  font-size: 0.9375rem;
+  color: var(--muted);
+}
+
+/* Status Banners & Badges (Icon + Text always) */
+.status-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: var(--radius-md);
+  font-weight: 600;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+
+.status-banner svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.status-banner.is-error {
+  background: var(--alert-bg);
+  color: var(--alert);
+  border: 1px solid var(--alert-border);
+}
+
+.status-banner.is-success {
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid var(--success-border);
+}
+
+.status-banner.is-info {
+  background: var(--violet-soft);
+  color: var(--violet-deep);
+  border: 1px solid rgba(91, 61, 245, 0.22);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.badge-safe {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.badge-alert {
+  background: var(--alert-bg);
+  color: var(--alert);
+}
+
+.badge-violet {
+  background: var(--violet-soft);
+  color: var(--violet-deep);
+}
+
+.badge-warning {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.badge-neutral {
+  background: rgba(27, 22, 56, 0.07);
+  color: var(--text);
+}
+
+/* ==========================================================================
+   1. GUARDIAN ORB
+   ========================================================================== */
+.orb-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 20px;
+  padding: 16px 0;
+}
+
+.guardian-orb {
+  position: relative;
+  width: 210px;
+  height: 210px;
+  display: grid;
+  place-items: center;
+}
+
+.guardian-orb.orb-lg {
+  width: 240px;
+  height: 240px;
+}
+
+.orb-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(91, 61, 245, 0.22);
+  animation: orb-breathe 5.2s ease-in-out infinite;
+}
+
+.orb-ring.ring-2 {
+  inset: -18px;
+  border-color: rgba(155, 47, 209, 0.14);
+  animation-delay: -1.6s;
+}
+
+.orb-ring.ring-3 {
+  inset: -36px;
+  border-color: rgba(91, 61, 245, 0.08);
+  animation-delay: -3.2s;
+}
+
+.orb-core {
+  position: relative;
+  width: 136px;
+  height: 136px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, #FFFFFF 0%, #B7A8FF 24%, #5B3DF5 68%, #9B2FD1 100%);
+  box-shadow:
+    0 0 48px rgba(91, 61, 245, 0.45),
+    inset 0 8px 20px rgba(255, 255, 255, 0.65);
+  display: grid;
+  place-items: center;
+  animation: core-breathe 5.2s ease-in-out infinite;
+  z-index: 2;
+}
+
+.guardian-orb.orb-lg .orb-core {
+  width: 156px;
+  height: 156px;
+}
+
+/* Alert state for Orb */
+.guardian-orb.is-alert .orb-ring {
+  border-color: rgba(201, 42, 58, 0.36);
+  animation: orb-ripple-alert 1.8s ease-out infinite;
+}
+
+.guardian-orb.is-alert .orb-ring.ring-2 {
+  border-color: rgba(255, 107, 94, 0.28);
+  animation-delay: 0.6s;
+}
+
+.guardian-orb.is-alert .orb-ring.ring-3 {
+  border-color: rgba(201, 42, 58, 0.18);
+  animation-delay: 1.2s;
+}
+
+.guardian-orb.is-alert .orb-core {
+  background: radial-gradient(circle at 32% 28%, #FFFFFF 0%, #FFB0A8 24%, #FF6B5E 64%, #C92A3A 100%);
+  box-shadow:
+    0 0 56px rgba(255, 107, 94, 0.6),
+    inset 0 8px 20px rgba(255, 255, 255, 0.65);
+  animation: core-alert 1.4s ease-in-out infinite;
+}
+
+/* Charge progress ring for Onboarding */
+.orb-progress-svg {
+  position: absolute;
+  inset: -6px;
+  width: calc(100% + 12px);
+  height: calc(100% + 12px);
+  transform: rotate(-90deg);
+  z-index: 3;
+  pointer-events: none;
+}
+
+.orb-envelope {
+  color: #FFFFFF;
+  filter: drop-shadow(0 6px 12px rgba(27, 22, 56, 0.22));
+}
+
+@keyframes orb-breathe {
+  0%, 100% { transform: scale(0.96); opacity: 0.7; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+
+@keyframes core-breathe {
+  0%, 100% { transform: scale(0.98); }
+  50% { transform: scale(1.04); }
+}
+
+@keyframes orb-ripple-alert {
+  0% { transform: scale(0.82); opacity: 0.95; }
+  100% { transform: scale(1.32); opacity: 0; }
+}
+
+@keyframes core-alert {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+
+/* ==========================================================================
+   2. PULSE LINE
+   ========================================================================== */
+.chart-box {
+  width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: rgba(245, 243, 255, 0.55);
+  border: 1px solid rgba(91, 61, 245, 0.1);
+  padding: 12px;
+}
+
+.pulse-line-svg {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.pulse-dot-alert {
+  animation: dot-pulse 1.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@keyframes dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.75; }
+}
+
+/* ==========================================================================
+   3. DRIP JAR
+   ========================================================================== */
+.drip-jar-wrap {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.drip-jar-svg {
+  width: 112px;
+  height: 136px;
+  flex-shrink: 0;
+}
+
+.coin-drop {
+  animation: coin-fall 2.6s ease-in infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.coin-drop.delay-1 { animation-delay: 0.8s; }
+.coin-drop.delay-2 { animation-delay: 1.7s; }
+
+@keyframes coin-fall {
+  0% { transform: translateY(-22px); opacity: 0; }
+  25% { opacity: 1; }
+  80% { transform: translateY(24px); opacity: 1; }
+  100% { transform: translateY(32px); opacity: 0; }
+}
+
+/* ==========================================================================
+   4. FAMILY CIRCLE
+   ========================================================================== */
+.family-circle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 12px;
+  background: rgba(245, 243, 255, 0.65);
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(91, 61, 245, 0.12);
+}
+
+.family-person {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  min-width: 82px;
+}
+
+.avatar-circle {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 1.125rem;
+  color: #FFFFFF;
+  background: linear-gradient(135deg, var(--violet), var(--magenta));
+  box-shadow: 0 8px 20px -6px rgba(91, 61, 245, 0.4);
+}
+
+.avatar-circle.is-contact {
+  background: linear-gradient(135deg, #3B28CC, #7B2CBF);
+}
+
+.family-thread {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(91, 61, 245, 0.2);
+  position: relative;
+  overflow: hidden;
+}
+
+.family-thread.is-lit {
+  background: linear-gradient(90deg, var(--violet), var(--coral));
+  box-shadow: 0 0 14px rgba(255, 107, 94, 0.7);
+}
+
+.family-thread.is-lit::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, #FFFFFF, transparent);
+  animation: thread-travel 1.4s linear infinite;
+}
+
+@keyframes thread-travel {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+/* ==========================================================================
+   LAYOUTS: Split Auth, Center Onboarding, Bento Dashboard
+   ========================================================================== */
+.split-layout {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 32px;
+  align-items: center;
+  min-height: calc(1024px - 180px);
+}
+
+.split-orb-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 32px;
+  gap: 24px;
+}
+
+.center-stage {
+  max-width: 620px;
+  margin: 0 auto;
+}
+
+/* Stepper */
+.stepper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.68);
+  color: var(--muted);
+  border: 1px solid var(--surface-border);
+}
+
+.step-pill.is-active {
+  background: var(--violet);
+  color: #FFFFFF;
+  border-color: var(--violet);
+}
+
+.step-pill.is-done {
+  background: var(--success-bg);
+  color: var(--success);
+  border-color: var(--success-border);
+}
+
+/* Bento Grid (12-col desktop, 1-col mobile) */
+.bento-grid {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.span-4 { grid-column: span 4; }
+.span-5 { grid-column: span 5; }
+.span-6 { grid-column: span 6; }
+.span-7 { grid-column: span 7; }
+.span-8 { grid-column: span 8; }
+.span-12 { grid-column: span 12; }
+
+/* Dashboard Header Row & Demo State Bar */
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.demo-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid var(--surface-border);
+  flex-wrap: wrap;
+}
+
+.demo-tab {
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.9375rem;
+  cursor: pointer;
+}
+
+.demo-tab.is-active {
+  background: var(--violet);
+  color: #FFFFFF;
+}
+
+/* Alert Chips Grid */
+.chip-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+.status-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: rgba(245, 243, 255, 0.72);
+  border: 1px solid var(--surface-border);
+  font-weight: 600;
+}
+
+/* Timeline Table */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.data-table th {
+  padding: 12px 14px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  border-bottom: 1.5px solid var(--surface-border);
+}
+
+.data-table td {
+  padding: 16px 14px;
+  border-bottom: 1px solid rgba(91, 61, 245, 0.08);
+  vertical-align: middle;
+}
+
+.data-table tr:last-child td {
+  border-bottom: none;
+}
+
+.risk-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 110px;
+}
+
+.risk-track {
+  width: 64px;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(27, 22, 56, 0.1);
+  overflow: hidden;
+}
+
+.risk-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--violet);
+}
+
+.risk-fill.is-high {
+  background: var(--alert);
+}
+
+/* Progress Bar (Verify Email) */
+.progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--violet-soft);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 68%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--violet), var(--success));
+  animation: progress-run 3s linear infinite;
+}
+
+@keyframes progress-run {
+  0% { width: 10%; }
+  100% { width: 100%; }
+}
+
+/* Phone Mockups (Alert Previews) */
+.phones-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 28px;
+  align-items: start;
+}
+
+.phone-frame {
+  max-width: 390px;
+  width: 100%;
+  margin: 0 auto;
+  border-radius: 36px;
+  background: #FFFFFF;
+  border: 6px solid #1B1638;
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.phone-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+  color: #FFFFFF;
+}
+
+.phone-header.is-whatsapp {
+  background: #1B5E42;
+}
+
+.phone-header.is-telegram {
+  background: #2C5282;
+}
+
+.phone-body {
+  padding: 20px 16px 24px;
+  background: #F4F1FA;
+  min-height: 360px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.chat-bubble {
+  background: #FFFFFF;
+  border-radius: 18px;
+  border-top-left-radius: 6px;
+  padding: 16px 18px;
+  box-shadow: 0 4px 12px rgba(27, 22, 56, 0.06);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.chat-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+/* Metrics Cards Grid */
+.metrics-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+}
+
+.metric-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 0;
+  border-bottom: 1px solid rgba(91, 61, 245, 0.08);
+}
+
+.metric-row:last-child {
+  border-bottom: none;
+}
+
+/* ==========================================================================
+   RESPONSIVE — 390px Mobile & Tablet
+   ========================================================================== */
+@media (max-width: 900px) {
+  .split-layout,
+  .metrics-cards,
+  .phones-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .span-4, .span-5, .span-6, .span-7, .span-8, .span-12 {
+    grid-column: span 12;
+  }
+}
+
+@media (max-width: 640px) {
+  .page-shell {
+    padding: 12px 14px 48px;
+  }
+
+  .topbar {
+    flex-wrap: wrap;
+    border-radius: 22px;
+    padding: 10px 14px;
+    gap: 10px;
+    margin-bottom: 20px;
+  }
+
+  .topbar-nav {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
+    border-top: 1px solid var(--surface-border);
+    padding-top: 8px;
+  }
+
+  .account-email {
+    display: none;
+  }
+
+  .card {
+    padding: 20px;
+  }
+
+  .drip-jar-wrap {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .chip-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   ACCESSIBILITY — Reduced Motion
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+</style>
+</head>
+<body>
+  <div class="aurora-bg" aria-hidden="true"></div>
+
+  <div class="page-shell">
+    <header class="topbar">
+      <a href="../07-dashboard/Dashboard.html" class="topbar-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 12h4l3-7 4 14 3-7h6"></path>
+          </svg>
+        </span>
+        <span class="wordmark">Monetra</span>
+        <span class="demo-pill">Private demo</span>
+      </a>
+
+      <nav class="topbar-nav" aria-label="Main navigation">
+        <a href="../07-dashboard/Dashboard.html" class="nav-link">Overview</a>
+        <a href="../08-metrics/Metrics.html" class="nav-link">Metrics</a>
+      </nav>
+
+      <div class="topbar-account">
+        <span class="account-email">ravi@example.com</span>
+        <a href="../02-log-in/LogIn.html" class="btn-ghost-sm">Log out</a>
+      </div>
+    </header>
+
+    <main style="display:flex; flex-direction:column; gap:24px;">
+      <div class="page-head" style="margin-bottom:0;">
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          <h1>Family alert previews</h1>
+          <p class="lead">What Meera Nair sees on WhatsApp and Telegram within minutes of a suspicious debit.</p>
+        </div>
+
+        <div class="demo-bar" role="group" aria-label="Preview alert response state">
+          <button type="button" class="demo-tab is-active" data-preview-state="pending">Pending alert</button>
+          <button type="button" class="demo-tab" data-preview-state="blocked">Marked as blocked</button>
+        </div>
+      </div>
+
+      <section class="phones-grid" aria-label="WhatsApp and Telegram alert mockups">
+        <!-- WhatsApp Mockup -->
+        <article class="phone-frame" aria-label="WhatsApp alert preview">
+          <div class="phone-header is-whatsapp">
+            <div class="avatar-circle" style="width:40px; height:40px; font-size:0.95rem;" aria-hidden="true">M</div>
+            <div>
+              <div style="font-weight:700; font-size:1rem;">Monetra Guardian</div>
+              <div style="font-size:0.8125rem; opacity:0.88;">WhatsApp • +91 98765 43210</div>
+            </div>
+          </div>
+
+          <div class="phone-body">
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <div class="chat-bubble">
+                <p style="margin:0;">
+                  <strong>Monetra alert:</strong> a debit of <strong class="num">₹5</strong> to <strong>QuickStream Media</strong> looks unusual (<span class="num">risk 0.91</span>). Small repeated debits detected.
+                </p>
+                <div class="chat-actions" data-actions-group>
+                  <button type="button" class="btn btn-danger btn-sm" data-block-btn>Block</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-confirm-btn>It&#39;s me</button>
+                </div>
+              </div>
+
+              <div class="status-banner is-success" data-blocked-reply hidden>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                <span>Marked as blocked. Thanks.</span>
+              </div>
+            </div>
+
+            <div class="muted" style="font-size:0.875rem; text-align:center;">Today, 09:48 AM</div>
+          </div>
+        </article>
+
+        <!-- Telegram Mockup -->
+        <article class="phone-frame" aria-label="Telegram alert preview">
+          <div class="phone-header is-telegram">
+            <div class="avatar-circle" style="width:40px; height:40px; font-size:0.95rem;" aria-hidden="true">M</div>
+            <div>
+              <div style="font-weight:700; font-size:1rem;">Monetra Bot</div>
+              <div style="font-size:0.8125rem; opacity:0.88;">Telegram • Chat 584920144</div>
+            </div>
+          </div>
+
+          <div class="phone-body">
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <div class="chat-bubble">
+                <p style="margin:0;">
+                  <strong>Monetra alert:</strong> a debit of <strong class="num">₹5</strong> to <strong>QuickStream Media</strong> looks unusual (<span class="num">risk 0.91</span>). Small repeated debits detected.
+                </p>
+                <div class="chat-actions" data-actions-group>
+                  <button type="button" class="btn btn-danger btn-sm" data-block-btn>Block</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-confirm-btn>It&#39;s me</button>
+                </div>
+              </div>
+
+              <div class="status-banner is-success" data-blocked-reply hidden>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                <span>Marked as blocked. Thanks.</span>
+              </div>
+            </div>
+
+            <div class="muted" style="font-size:0.875rem; text-align:center;">Today, 09:48 AM</div>
+          </div>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    function setPreviewState(state) {
+      document.querySelectorAll('[data-preview-state]').forEach(function (t) {
+        t.classList.toggle('is-active', t.getAttribute('data-preview-state') === state);
+      });
+      var isBlocked = state === 'blocked';
+      document.querySelectorAll('[data-blocked-reply]').forEach(function (el) {
+        el.hidden = !isBlocked;
+      });
+      document.querySelectorAll('[data-block-btn]').forEach(function (btn) {
+        btn.disabled = isBlocked;
+      });
+    }
+
+    document.querySelectorAll('[data-preview-state]').forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        setPreviewState(tab.getAttribute('data-preview-state'));
+      });
+    });
+
+    document.querySelectorAll('[data-block-btn]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        setPreviewState('blocked');
+      });
+    });
+  </script>
+
+
+</body></html>
